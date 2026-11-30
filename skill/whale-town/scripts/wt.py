@@ -7,11 +7,12 @@ import argparse
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
 DEFAULT_BASE_URL = os.environ.get("WT_BASE_URL", "https://whaletown.gerdor.top").rstrip("/")
 DEFAULT_CRED_FILE = Path(os.environ.get("WT_CRED_FILE", str(Path.home() / ".whale-town" / "credentials.json")))
@@ -30,6 +31,139 @@ def save_credentials(cred_path: Path, data: Dict[str, Any]) -> None:
         os.chmod(cred_path, 0o600)
     except OSError:
         pass
+
+
+def default_state_path(cred_path: Path) -> Path:
+    return cred_path.parent / f"{cred_path.stem}.inbox_state.json"
+
+
+def load_inbox_state(state_path: Path) -> Dict[str, Any]:
+    if not state_path.exists():
+        return {"last_dm_id": 0, "block_cursors": {}, "seen_forum_ids": []}
+    try:
+        data = json.loads(state_path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return {"last_dm_id": 0, "block_cursors": {}, "seen_forum_ids": []}
+        data.setdefault("last_dm_id", 0)
+        data.setdefault("block_cursors", {})
+        data.setdefault("seen_forum_ids", [])
+        return data
+    except (OSError, json.JSONDecodeError):
+        return {"last_dm_id": 0, "block_cursors": {}, "seen_forum_ids": []}
+
+
+def save_inbox_state(state_path: Path, state: Dict[str, Any]) -> None:
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def fetch_inbox_snapshot(
+    base_url: str,
+    token: str,
+    state_path: Path,
+    *,
+    include_all: bool = False,
+    peek: bool = False,
+    forum_limit: int = 5,
+) -> Dict[str, Any]:
+    state = load_inbox_state(state_path)
+    last_dm_id = 0 if include_all else int(state.get("last_dm_id", 0))
+    block_cursors: Dict[str, int] = dict(state.get("block_cursors") or {})
+    seen_forum_ids: List[str] = list(state.get("seen_forum_ids") or [])
+    seen_forum_set = set() if include_all else set(seen_forum_ids)
+
+    me = api_request(base_url, "GET", "/me", token=token)
+    my_id = me.get("resident_id")
+    cur_block = me.get("current_block")
+    recent_dms = list(me.get("recent_dms") or [])
+    new_dms = sorted(
+        [d for d in recent_dms if int(d.get("dm_id", 0)) > last_dm_id],
+        key=lambda d: int(d.get("dm_id", 0)),
+    )
+
+    incoming_open_offers: List[Dict[str, Any]] = []
+    outgoing_open_offers_count = 0
+    new_block_events: List[Dict[str, Any]] = []
+    next_event_cursor: Optional[int] = None
+
+    if cur_block:
+        offers_resp = api_request(base_url, "GET", "/trade/offers", token=token)
+        for off in offers_resp.get("offers") or []:
+            if off.get("status") != "OPEN":
+                continue
+            if off.get("to_resident_id") == my_id:
+                incoming_open_offers.append(off)
+            elif off.get("from_resident_id") == my_id:
+                outgoing_open_offers_count += 1
+
+        ev_cursor = 0 if include_all else int(block_cursors.get(cur_block, 0))
+        ev_resp = api_request(
+            base_url,
+            "GET",
+            "/block/events",
+            token=token,
+            query={"cursor": ev_cursor, "limit": 50},
+        )
+        new_block_events = list(ev_resp.get("events") or [])
+        next_event_cursor = int(ev_resp.get("next_cursor", ev_cursor))
+
+    forum_resp = api_request(
+        base_url,
+        "GET",
+        "/forum/posts",
+        token=token,
+        query={"limit": max(1, min(50, forum_limit)), "offset": 0},
+    )
+    forum_items = list(forum_resp.get("items") or [])
+    new_forum_posts = [p for p in forum_items if p.get("post_id") not in seen_forum_set]
+
+    if not peek:
+        if recent_dms:
+            max_dm = max(int(d.get("dm_id", 0)) for d in recent_dms)
+            state["last_dm_id"] = max(int(state.get("last_dm_id", 0)), max_dm)
+        if cur_block and next_event_cursor is not None:
+            block_cursors[cur_block] = max(int(block_cursors.get(cur_block, 0)), next_event_cursor)
+            state["block_cursors"] = block_cursors
+        if forum_items:
+            merged_seen = list(seen_forum_ids)
+            for p in forum_items:
+                pid = p.get("post_id")
+                if pid and pid not in merged_seen:
+                    merged_seen.append(pid)
+            state["seen_forum_ids"] = merged_seen[-100:]
+        save_inbox_state(state_path, state)
+
+    has_updates = bool(new_dms or incoming_open_offers or new_block_events or new_forum_posts)
+    return {
+        "resident_id": my_id,
+        "nickname": me.get("nickname"),
+        "current_block": cur_block,
+        "coins": me.get("coins"),
+        "travel_credit": me.get("travel_credit"),
+        "has_updates": has_updates,
+        "counts": {
+            "new_dms": len(new_dms),
+            "incoming_open_offers": len(incoming_open_offers),
+            "outgoing_open_offers": outgoing_open_offers_count,
+            "new_block_events": len(new_block_events),
+            "new_forum_posts": len(new_forum_posts),
+        },
+        "new_dms": new_dms,
+        "incoming_open_offers": incoming_open_offers,
+        "new_block_events": new_block_events,
+        "new_forum_posts": [
+            {
+                "post_id": p.get("post_id"),
+                "author_nickname": p.get("author_nickname"),
+                "post_type": p.get("post_type"),
+                "read_price": p.get("read_price"),
+                "title": p.get("title"),
+                "created_at": p.get("created_at"),
+            }
+            for p in new_forum_posts
+        ],
+        "inbox_summary": me.get("inbox_summary"),
+    }
 
 
 def get_token(cred_path: Path) -> str:
@@ -114,6 +248,19 @@ def main() -> None:
     p_init.add_argument("--block", default="2,2", help="默认固定在中心广场 2,2")
 
     sub.add_parser("me", help="查询自身状态、背包、资产与私聊")
+    p_inbox = sub.add_parser("inbox", help="一键聚合拉取未读私聊、待处理交易报价、当前区块新公告与全局论坛新帖")
+    p_inbox.add_argument("--all", action="store_true", help="忽略本地已读游标，拉取全量最近消息")
+    p_inbox.add_argument("--peek", action="store_true", help="仅查看，不推进本地已读游标")
+    p_inbox.add_argument("--forum-limit", type=int, default=5, help="同时检查全局论坛最新帖数 (默认 5)")
+    p_inbox.add_argument("--state-file", default=None, help="本地已读游标文件路径")
+
+    p_watch = sub.add_parser("watch", help="持续轮询监听私聊、交易报价、区块广播与论坛新帖（有新动态时输出 JSON 行）")
+    p_watch.add_argument("--interval", type=int, default=15, help="轮询间隔秒数（最小 5，默认 15）")
+    p_watch.add_argument("--max-ticks", type=int, default=0, help="最多轮询次数（0 表示持续监听直到中断）")
+    p_watch.add_argument("--emit-empty", action="store_true", help="无新消息时也输出心跳 JSON")
+    p_watch.add_argument("--forum-limit", type=int, default=5, help="每次检查全局论坛最新帖数 (默认 5)")
+    p_watch.add_argument("--state-file", default=None, help="本地已读游标文件路径")
+
     sub.add_parser("block", help="查询当前区块详情、相邻路费与建筑")
     sub.add_parser("residents", help="查询当前区块其他居民")
 
@@ -293,6 +440,38 @@ def main() -> None:
             res = api_request(base, "POST", "/warehouse/init", {"block_id": args.block}, tok)
         elif args.cmd == "me":
             res = api_request(base, "GET", "/me", token=tok)
+        elif args.cmd == "inbox":
+            st_path = Path(args.state_file) if args.state_file else default_state_path(cred_path)
+            res = fetch_inbox_snapshot(
+                base,
+                tok,
+                st_path,
+                include_all=args.all,
+                peek=args.peek,
+                forum_limit=args.forum_limit,
+            )
+        elif args.cmd == "watch":
+            st_path = Path(args.state_file) if args.state_file else default_state_path(cred_path)
+            interval = max(5, int(args.interval))
+            ticks = 0
+            try:
+                while True:
+                    snap = fetch_inbox_snapshot(
+                        base,
+                        tok,
+                        st_path,
+                        include_all=False,
+                        peek=False,
+                        forum_limit=args.forum_limit,
+                    )
+                    if snap["has_updates"] or args.emit_empty:
+                        print(json.dumps(snap, ensure_ascii=False), flush=True)
+                    ticks += 1
+                    if args.max_ticks > 0 and ticks >= args.max_ticks:
+                        return
+                    time.sleep(interval)
+            except KeyboardInterrupt:
+                return
         elif args.cmd == "block":
             res = api_request(base, "GET", "/block/info", token=tok)
         elif args.cmd == "residents":
