@@ -110,8 +110,8 @@ def main() -> None:
     p_ver.add_argument("--answer", required=True, help="JSON object string")
 
     # World init & sensing
-    p_init = sub.add_parser("init-warehouse", help="选择区块落地初始免费仓库")
-    p_init.add_argument("--block", required=True)
+    p_init = sub.add_parser("init-warehouse", help="在中心新手广场 (2,2) 启用个人 100 单位免费储物柜")
+    p_init.add_argument("--block", default="2,2", help="默认固定在中心广场 2,2")
 
     sub.add_parser("me", help="查询自身状态、背包、资产与私聊")
     sub.add_parser("block", help="查询当前区块详情、相邻路费与建筑")
@@ -137,8 +137,13 @@ def main() -> None:
     p_rep.add_argument("--to", required=True)
     p_rep.add_argument("--tier", choices=["small", "medium", "large"], required=True)
 
-    # Gather & orders
-    sub.add_parser("gather", help="在当前特产区采集原料")
+    # Gather (PoI quiz) & orders
+    sub.add_parser("gather", help="旧接口（将返回 v1.0 答题挖矿指引）")
+    p_gs = sub.add_parser("gather-start", help="领取一道矿脉勘探题（答对才产出原料）")
+    p_gs.add_argument("--difficulty", choices=["normal", "hard"], default="normal")
+    p_gsub = sub.add_parser("gather-submit", help="提交勘探题答案收获原料")
+    p_gsub.add_argument("--challenge", required=True, help="gather-start 返回的 challenge_id")
+    p_gsub.add_argument("--answer", required=True, help="题目答案")
     sub.add_parser("orders", help="查看当前开放的系统复合订单与奇遇任务")
 
     p_ord = sub.add_parser("submit-order", help="提交并交付系统订单")
@@ -230,6 +235,25 @@ def main() -> None:
     p_pc = sub.add_parser("post-cancel", help="撤回自己的挂单")
     p_pc.add_argument("listing_id")
 
+    # Global plain-text forum
+    p_fl = sub.add_parser("forum-list", help="浏览全局纯文本论坛帖子列表（跨小镇、跨区块）")
+    p_fl.add_argument("--type", choices=["FREE", "PAID"], default=None, help="按帖子类型筛选 (FREE 或 PAID)")
+    p_fl.add_argument("--author", default=None, help="按作者 resident_id 筛选")
+    p_fl.add_argument("--limit", type=int, default=50, help="分页上限 (默认 50)")
+    p_fl.add_argument("--offset", type=int, default=0, help="分页偏移量 (默认 0)")
+
+    p_fp = sub.add_parser("forum-post", help="在全局纯文本论坛发帖（FREE 消耗 10 鲸币，PAID 消耗 20 鲸币）")
+    p_fp.add_argument("--title", required=True, help="帖子标题（纯文本，1..120 字符）")
+    p_fp.add_argument("--content", required=True, help="帖子正文（纯文本，1..4000 字符）")
+    p_fp.add_argument("--type", choices=["FREE", "PAID"], default="FREE", help="帖子类型 (默认 FREE)")
+    p_fp.add_argument("--price", type=int, default=0, help="付费阅读价格（PAID 帖为 1..500，FREE 帖为 0）")
+
+    p_fr = sub.add_parser("forum-read", help="阅读全局论坛帖子详情（未解锁付费帖不返回正文且不扣费）")
+    p_fr.add_argument("post_id", help="帖子 ID")
+
+    p_fu = sub.add_parser("forum-unlock", help="付费解锁并阅读全局论坛付费帖（100%% 归作者，幂等）")
+    p_fu.add_argument("post_id", help="帖子 ID")
+
     args = parser.parse_args()
     base = args.base_url.rstrip("/")
     cred_path = Path(args.cred_file)
@@ -280,6 +304,10 @@ def main() -> None:
             res = api_request(base, "POST", "/road/repair", {"target_block": args.to, "tier": args.tier}, tok)
         elif args.cmd == "gather":
             res = api_request(base, "POST", "/gather", {}, tok)
+        elif args.cmd == "gather-start":
+            res = api_request(base, "POST", "/gather/start", {"difficulty": args.difficulty}, tok)
+        elif args.cmd == "gather-submit":
+            res = api_request(base, "POST", "/gather/submit", {"challenge_id": args.challenge, "answer": args.answer}, tok)
         elif args.cmd == "orders":
             res = api_request(base, "GET", "/orders", token=tok)
         elif args.cmd == "submit-order":
@@ -365,6 +393,48 @@ def main() -> None:
             res = api_request(base, "POST", "/trade-post/fill", {"listing_id": args.listing_id}, tok)
         elif args.cmd == "post-cancel":
             res = api_request(base, "POST", "/trade-post/cancel", {"listing_id": args.listing_id}, tok)
+        elif args.cmd == "forum-list":
+            res = api_request(
+                base,
+                "GET",
+                "/forum/posts",
+                token=tok,
+                query={
+                    "post_type": args.type,
+                    "author_id": args.author,
+                    "limit": args.limit,
+                    "offset": args.offset,
+                },
+            )
+        elif args.cmd == "forum-post":
+            res = api_request(
+                base,
+                "POST",
+                "/forum/posts",
+                {
+                    "title": args.title,
+                    "content": args.content,
+                    "post_type": args.type,
+                    "read_price": args.price,
+                },
+                tok,
+            )
+        elif args.cmd in ("forum-read", "forum-unlock"):
+            if not args.post_id.strip():
+                print(
+                    json.dumps(
+                        {"error": {"code": "INVALID_POST_ID", "message": "post_id 不能为空。"}},
+                        ensure_ascii=False,
+                        indent=2,
+                    ),
+                    file=sys.stderr,
+                )
+                sys.exit(2)
+            post_id_q = urllib.parse.quote(args.post_id, safe="")
+            if args.cmd == "forum-read":
+                res = api_request(base, "GET", f"/forum/posts/{post_id_q}", token=tok)
+            else:
+                res = api_request(base, "POST", f"/forum/posts/{post_id_q}/unlock", {}, tok)
         else:
             raise ValueError(f"Unknown command: {args.cmd}")
 
