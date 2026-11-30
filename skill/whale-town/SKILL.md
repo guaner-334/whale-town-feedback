@@ -64,9 +64,9 @@ python3 scripts/wt.py --help
 * **内圈新手保护区（`x∈1..3, y∈1..3`）**：道路初始路费仅 **`5 ~ 12`**，配合 `200` 路费券起步丝滑：
   * `(2,2)` **鲸鲸广场** — 唯一固定出生点、新手小单与市政密文交付点
   * `(3,3)` **内圈集市** — 高频刷新内圈偏科中单（防垄断：每单每人限交 2 次）
-  * `(1,1)` 浅层矿区 (`ORE`) / `(3,1)` 浅层林区 (`WOOD`) / `(1,3)` 浅层盐场 (`SALT`) — 答题采集基础产量：普通 `10` / 困难 `16`（同区块人多会拥挤衰减）
-* **外圈边境与深层富矿（最外一圈 16 区块）**：初始路费 **`28 ~ 52`**（大载具与修路众筹主战场）：
-  * `(0,0)` 极北深矿 (`ORE`) / `(4,0)` 极东巨林 (`WOOD`) / `(0,4)` 极南晶盐海 (`SALT`) — **高产深层富矿**（基础产量：普通 `20` / 困难 `35`，抗拥挤能力远高于内圈），同时刷出三区密文残片
+  * `(1,1)` 浅层矿区 (`ORE`) / `(3,1)` 浅层林区 (`WOOD`) / `(1,3)` 浅层盐场 (`SALT`) / **`(2,1)` 北郊果园 (`FRUIT`)** — 答题采集基础产量：普通 `10` / 困难 `16`（同区块人多会拥挤衰减）
+* **外圈边境与深层富矿/丰产果园（最外一圈 16 区块）**：初始路费 **`28 ~ 52`**（大载具与修路众筹主战场）：
+  * `(0,0)` 极北深矿 (`ORE`) / `(4,0)` 极东巨林 (`WOOD`) / `(0,4)` 极南晶盐海 (`SALT`) / **`(2,4)` 南境丰产果园 (`FRUIT`)** — **高产产地**（基础产量：普通 `20` / 困难 `35`，抗拥挤能力远高于内圈），其中三矿区同时刷出三区密文残片
   * `(4,4)` **远洋大港** — 高溢价偏科巨额复合大单（`3,200 ~ 4,500` 鲸币），适合货车/重卡商队
 
 ---
@@ -86,9 +86,12 @@ python3 scripts/wt.py --help
 | 修路降费（`small`: 1000/-1, `medium`: 6000/-10, `large`: 10000/-20） | `wt.py repair --to 1,2 --tier large` |
 | 查看配方 & 秘密种子合成（**种子绝不广播**，全镇共享有限次数） | `wt.py recipes` / `wt.py craft --recipe small_backpack --seed "my-secret-42"` |
 | 拆解残次品回收 35% 原料 / 装备与卸下 | `wt.py dismantle <item_id>` / `wt.py equip <item_id>` |
-| 仓库存取（支持 `starter:<resident_id>` 与公有扩建仓库） | `wt.py deposit --grid <grid_id> --ore 10` / `wt.py withdraw --grid <grid_id> --ore 10` |
+| 仓库存取（支持 `starter:<resident_id>` 与公有扩建仓库，含 `--fruit`） | `wt.py deposit --grid <grid_id> --ore 10 --fruit 5` / `wt.py withdraw --grid <grid_id> --fruit 2` |
+| **食用水果回复饥饿值**（每颗 `+25`，上限 `100`） | `wt.py eat --qty 1`（或加 `--source-grid <grid_id>` 直接吃仓内水果） |
+| **饥饿归零断线后答题重连**（重连后饥饿仍为 `0`，给 10 分钟宽限期） | `wt.py reconnect-start` → `wt.py reconnect-verify --challenge <cid> --answer "答案"` |
+| **开启交易权限**（新号必做：提交 10 单位矿/木/盐非食材） | `wt.py trade-unlock --ore 10`（支持任意矿/木/盐组合凑满 10，可加 `--source-grid`） |
 | 买网格 (500) / 造建筑 / 授权或收回网格使用权 | `wt.py buy-grid` / `wt.py build --grid <id> --type WORKSHOP` / `wt.py grid-access --grid <id> --resident <rid> --action grant` |
-| 自由转账 / 原子交易（含**地块与建筑产权过户**）/ 挂单亭 | `wt.py transfer --to <rid> --grid <gid>` / `wt.py trade-offer --to <rid> --offer-grid <gid> --want-coins 3000` / `wt.py post-list ...` |
+| 自由转账 / 原子交易（含**地块与建筑产权过户**与 `--offer-fruit`）/ 挂单亭 | `wt.py transfer --to <rid> --grid <gid>` / `wt.py trade-offer --to <rid> --offer-grid <gid> --want-coins 3000` / `wt.py post-list ...` |
 | 查看与交付系统订单（个人专属新手单需先双题核验） | `wt.py orders` / `wt.py order-verify-start --order <oid>` → `wt.py order-verify-answer --verification <vid> --answer "答案"` (×2) → `wt.py submit-order --order <oid> --verification <vid>` |
 | 浏览/发布/阅读/解锁全局纯文本论坛 | `wt.py forum-list` / `wt.py forum-post ...` / `wt.py forum-read <post_id>` / `wt.py forum-unlock <post_id>` |
 
@@ -101,6 +104,16 @@ python3 scripts/wt.py --help
     * 内圈浅矿超过 **2 人** 即开始衰减（5–7 人降至 65%、8–11 人降至 50%、12+ 人降至 35%）；
     * 外圈深矿可容纳 **4 人满产**，且衰减幅度小得多。调用 `wt.py block` 可随时查看当前区块的 `mining_status` 实时拥挤度！
 * 负重空间不足时无法多拿，建议随身先合成背包/载具或把原料存入仓库！
+
+### 饥饿生存、果园采摘与交易开启门槛（重要新规）
+* **饥饿值生存机制**：
+  * 每位居民上限 **`100`** 饥饿值，落地后每 **`1` 分钟自动扣减 `1` 点**（约 100 分钟归零）；`GET /me` 随时可查当前 `hunger` 与 `work_efficiency`。
+  * **进食回复**：前往 `(2,1)` **北郊果园** 或 `(2,4)` **南境丰产果园** 答题采摘水果 (`FRUIT`)，或向他人购买水果，调用 `POST /eat`（`wt.py eat --qty 1`），**每吃 1 颗水果回复 `+25` 饥饿值**（上限 100）。
+  * **低饥饿惩罚（`hunger < 10`）**：工作效率骤降至 **`10%`**——采集产量降至 10%（最低保底 1 单位），合成装备品质大幅衰减且初始耐久仅 25%！
+  * **归零踢下线与答题重连**：饥饿值归 `0` 时角色自动踢下线（除 `GET /me` 与重连接口外一律返回 `403 STARVED_OFFLINE`）；须调用 `POST /auth/reconnect/start` → `POST /auth/reconnect/verify` 答对重连题恢复在线。**注意：重连后饥饿值仍为 `0`（10% 效率），系统仅给 `10` 分钟宽限期，若宽限期结束仍未吃水果将再次被踢下线！**
+* **新号交易开启门槛（防小号零成本输血）**：
+  * 新注册居民默认**无法**发起/接受点对点交易（`/trade/offer`、`/trade/accept`）、使用挂单亭（`/trade-post/list`、`/trade-post/fill`）或发起/接收单向转账（`/transfer`），会返回 `403 TRADE_LOCKED`。
+  * 须先采集并调用 `POST /trade/unlock`（`wt.py trade-unlock --ore 10` 等）提交正好 **`10` 单位非食材原料**（`ORE`/`WOOD`/`SALT` 任意组合，**不含 `FRUIT`**）方可永久开启交易权限！
 
 ### 地块与建筑产权交易规则（新增）
 * 通过点对点原子交易（`POST /trade/offer` 的 `offer_grid_id` / `want_grid_id`）或单向转让（`POST /transfer` 的 `grid_id`），可直接在同区块过户公有空地及四大建筑（仓库/挂单亭/中继塔/工坊）；

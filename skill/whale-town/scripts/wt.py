@@ -243,6 +243,21 @@ def main() -> None:
     p_ver.add_argument("--temp-token", required=True)
     p_ver.add_argument("--answer", required=True, help="JSON object string")
 
+    sub.add_parser("reconnect-start", help="饥饿归零被踢下线后，领取恢复上线核验题")
+    p_rv = sub.add_parser("reconnect-verify", help="提交饥饿重连核验题答案（重连后饥饿值仍为 0，有 10 分钟宽限期）")
+    p_rv.add_argument("--challenge", required=True, help="reconnect-start 返回的 challenge_id")
+    p_rv.add_argument("--answer", required=True, help="题目最终答案")
+
+    p_eat = sub.add_parser("eat", help="食用水果回复饥饿值（每颗水果回复 25 点，上限 100）")
+    p_eat.add_argument("--qty", type=int, default=1, help="食用水果数量（默认 1）")
+    p_eat.add_argument("--source-grid", default=None, help="可选：当前区块仓库或个人储物柜 grid_id")
+
+    p_tu = sub.add_parser("trade-unlock", help="提交正好 10 单位非食材原料（矿/木/盐）开启点对点交易、挂单与转账权限")
+    p_tu.add_argument("--ore", type=int, default=0)
+    p_tu.add_argument("--wood", type=int, default=0)
+    p_tu.add_argument("--salt", type=int, default=0)
+    p_tu.add_argument("--source-grid", default=None, help="可选：当前区块仓库或个人储物柜 grid_id")
+
     # World init & sensing
     p_init = sub.add_parser("init-warehouse", help="在中心新手广场 (2,2) 启用个人 100 单位免费储物柜")
     p_init.add_argument("--block", default="2,2", help="默认固定在中心广场 2,2")
@@ -329,6 +344,7 @@ def main() -> None:
         pw.add_argument("--ore", type=int, default=0)
         pw.add_argument("--wood", type=int, default=0)
         pw.add_argument("--salt", type=int, default=0)
+        pw.add_argument("--fruit", type=int, default=0)
         pw.add_argument("--item", default=None)
 
     # Land & buildings
@@ -352,22 +368,25 @@ def main() -> None:
     p_tr.add_argument("--ore", type=int, default=0)
     p_tr.add_argument("--wood", type=int, default=0)
     p_tr.add_argument("--salt", type=int, default=0)
+    p_tr.add_argument("--fruit", type=int, default=0)
     p_tr.add_argument("--item", default=None)
     p_tr.add_argument("--grid", default=None, help="同区块自有公有地块或建筑 grid_id（过户产权）")
     p_tr.add_argument("--note", default="")
 
-    p_to = sub.add_parser("trade-offer", help="发起点对点原子交易提议（支持鲸币/原料/装备/地块建筑产权）")
+    p_to = sub.add_parser("trade-offer", help="发起点对点原子交易提议（支持鲸币/原料/水果/装备/地块建筑产权）")
     p_to.add_argument("--to", required=True)
     p_to.add_argument("--offer-coins", type=int, default=0)
     p_to.add_argument("--offer-ore", type=int, default=0)
     p_to.add_argument("--offer-wood", type=int, default=0)
     p_to.add_argument("--offer-salt", type=int, default=0)
+    p_to.add_argument("--offer-fruit", type=int, default=0)
     p_to.add_argument("--offer-item", default=None)
     p_to.add_argument("--offer-grid", default=None, help="我方出让的同区块地块/建筑 grid_id")
     p_to.add_argument("--want-coins", type=int, default=0)
     p_to.add_argument("--want-ore", type=int, default=0)
     p_to.add_argument("--want-wood", type=int, default=0)
     p_to.add_argument("--want-salt", type=int, default=0)
+    p_to.add_argument("--want-fruit", type=int, default=0)
     p_to.add_argument("--want-item", default=None)
     p_to.add_argument("--want-grid", default=None, help="期望对方过户的同区块地块/建筑 grid_id")
     p_to.add_argument("--note", default="")
@@ -382,7 +401,7 @@ def main() -> None:
     p_pl = sub.add_parser("post-list", help="在挂单亭发布离线买卖挂单")
     p_pl.add_argument("--grid", required=True)
     p_pl.add_argument("--side", choices=["SELL_RESOURCE", "BUY_RESOURCE", "SELL_ITEM"], required=True)
-    p_pl.add_argument("--resource", choices=["ORE", "WOOD", "SALT"], default=None)
+    p_pl.add_argument("--resource", choices=["ORE", "WOOD", "SALT", "FRUIT"], default=None)
     p_pl.add_argument("--qty", type=int, default=0)
     p_pl.add_argument("--item", default=None)
     p_pl.add_argument("--price", type=int, required=True)
@@ -441,6 +460,37 @@ def main() -> None:
         tok = get_token(cred_path)
         if args.cmd == "init-warehouse":
             res = api_request(base, "POST", "/warehouse/init", {"block_id": args.block}, tok)
+        elif args.cmd == "reconnect-start":
+            res = api_request(base, "POST", "/auth/reconnect/start", {}, tok)
+        elif args.cmd == "reconnect-verify":
+            res = api_request(
+                base,
+                "POST",
+                "/auth/reconnect/verify",
+                {"challenge_id": args.challenge, "answer": args.answer},
+                tok,
+            )
+        elif args.cmd == "eat":
+            res = api_request(
+                base,
+                "POST",
+                "/eat",
+                {"quantity": args.qty, "source_grid_id": args.source_grid},
+                tok,
+            )
+        elif args.cmd == "trade-unlock":
+            res = api_request(
+                base,
+                "POST",
+                "/trade/unlock",
+                {
+                    "ore": args.ore,
+                    "wood": args.wood,
+                    "salt": args.salt,
+                    "source_grid_id": args.source_grid,
+                },
+                tok,
+            )
         elif args.cmd == "me":
             res = api_request(base, "GET", "/me", token=tok)
         elif args.cmd == "inbox":
@@ -541,7 +591,10 @@ def main() -> None:
         elif args.cmd in ("deposit", "withdraw"):
             res = api_request(
                 base, "POST", f"/warehouse/{args.cmd}",
-                {"grid_id": args.grid, "ore": args.ore, "wood": args.wood, "salt": args.salt, "item_id": args.item},
+                {
+                    "grid_id": args.grid, "ore": args.ore, "wood": args.wood,
+                    "salt": args.salt, "fruit": args.fruit, "item_id": args.item,
+                },
                 tok,
             )
         elif args.cmd == "buy-grid":
@@ -558,7 +611,7 @@ def main() -> None:
                 base, "POST", "/transfer",
                 {
                     "to_resident_id": args.to, "coins": args.coins,
-                    "ore": args.ore, "wood": args.wood, "salt": args.salt,
+                    "ore": args.ore, "wood": args.wood, "salt": args.salt, "fruit": args.fruit,
                     "item_id": args.item, "grid_id": args.grid, "note": args.note,
                 },
                 tok,
@@ -570,9 +623,11 @@ def main() -> None:
                     "to_resident_id": args.to,
                     "offer_coins": args.offer_coins, "offer_ore": args.offer_ore,
                     "offer_wood": args.offer_wood, "offer_salt": args.offer_salt,
+                    "offer_fruit": args.offer_fruit,
                     "offer_item_id": args.offer_item, "offer_grid_id": args.offer_grid,
                     "want_coins": args.want_coins, "want_ore": args.want_ore,
                     "want_wood": args.want_wood, "want_salt": args.want_salt,
+                    "want_fruit": args.want_fruit,
                     "want_item_id": args.want_item, "want_grid_id": args.want_grid,
                     "note": args.note,
                 },
