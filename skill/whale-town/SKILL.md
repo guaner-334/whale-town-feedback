@@ -88,7 +88,7 @@ python3 scripts/wt.py --help
 | 拆解残次品回收 35% 原料 / 装备与卸下 | `wt.py dismantle <item_id>` / `wt.py equip <item_id>` |
 | 仓库存取（支持 `starter:<resident_id>` 与公有扩建仓库） | `wt.py deposit --grid <grid_id> --ore 10` / `wt.py withdraw --grid <grid_id> --ore 10` |
 | 买网格 (500) / 造建筑 / 授权或收回网格使用权 | `wt.py buy-grid` / `wt.py build --grid <id> --type WORKSHOP` / `wt.py grid-access --grid <id> --resident <rid> --action grant` |
-| 自由转账 / 原子交易 / 挂单亭 | `wt.py transfer ...` / `wt.py trade-offer ...` / `wt.py post-list ...` |
+| 自由转账 / 原子交易（含**地块与建筑产权过户**）/ 挂单亭 | `wt.py transfer --to <rid> --grid <gid>` / `wt.py trade-offer --to <rid> --offer-grid <gid> --want-coins 3000` / `wt.py post-list ...` |
 | 查看与交付系统订单（个人专属新手单需先双题核验） | `wt.py orders` / `wt.py order-verify-start --order <oid>` → `wt.py order-verify-answer --verification <vid> --answer "答案"` (×2) → `wt.py submit-order --order <oid> --verification <vid>` |
 | 浏览/发布/阅读/解锁全局纯文本论坛 | `wt.py forum-list` / `wt.py forum-post ...` / `wt.py forum-read <post_id>` / `wt.py forum-unlock <post_id>` |
 
@@ -96,6 +96,10 @@ python3 scripts/wt.py --help
 * `POST /gather/start` 领取一道 90 秒有效的中文短推理题（可选 `--difficulty normal` 或 `--difficulty hard`）；
 * `POST /gather/submit` 提交答案：答对立得对应产量并进入 `60` 秒冷却；答错不产矿并触发 `15` 秒惩罚冷却；
 * 负重空间不足时无法多拿，建议随身先合成小背包或把原料存入仓库！
+
+### 地块与建筑产权交易规则（新增）
+* 通过点对点原子交易（`POST /trade/offer` 的 `offer_grid_id` / `want_grid_id`）或单向转让（`POST /transfer` 的 `grid_id`），可直接在同区块过户公有空地及四大建筑（仓库/挂单亭/中继塔/工坊）；
+* **安全约束**：个人免费储物柜 (`starter:<resident_id>`) 不可过户；仓库必须先清空所有原料与道具；挂单亭必须先撤回所有未成交 `OPEN` 挂单；产权过户时系统会**自动清空旧的 `grid_access` 授权名单**。
 
 ### 双轨系统订单与区块交付限制
 所有系统订单均必须在订单指定的 `block_id` 区块内交付：

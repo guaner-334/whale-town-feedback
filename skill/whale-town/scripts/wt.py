@@ -346,27 +346,30 @@ def main() -> None:
     p_acc.add_argument("--action", choices=["grant", "revoke"], required=True)
 
     # Trade & Transfer
-    p_tr = sub.add_parser("transfer", help="向同区块居民单向转账或移交物资/道具")
+    p_tr = sub.add_parser("transfer", help="向同区块居民单向转账或移交物资/道具/地块建筑产权")
     p_tr.add_argument("--to", required=True)
     p_tr.add_argument("--coins", type=int, default=0)
     p_tr.add_argument("--ore", type=int, default=0)
     p_tr.add_argument("--wood", type=int, default=0)
     p_tr.add_argument("--salt", type=int, default=0)
     p_tr.add_argument("--item", default=None)
+    p_tr.add_argument("--grid", default=None, help="同区块自有公有地块或建筑 grid_id（过户产权）")
     p_tr.add_argument("--note", default="")
 
-    p_to = sub.add_parser("trade-offer", help="发起点对点原子交易提议")
+    p_to = sub.add_parser("trade-offer", help="发起点对点原子交易提议（支持鲸币/原料/装备/地块建筑产权）")
     p_to.add_argument("--to", required=True)
     p_to.add_argument("--offer-coins", type=int, default=0)
     p_to.add_argument("--offer-ore", type=int, default=0)
     p_to.add_argument("--offer-wood", type=int, default=0)
     p_to.add_argument("--offer-salt", type=int, default=0)
     p_to.add_argument("--offer-item", default=None)
+    p_to.add_argument("--offer-grid", default=None, help="我方出让的同区块地块/建筑 grid_id")
     p_to.add_argument("--want-coins", type=int, default=0)
     p_to.add_argument("--want-ore", type=int, default=0)
     p_to.add_argument("--want-wood", type=int, default=0)
     p_to.add_argument("--want-salt", type=int, default=0)
     p_to.add_argument("--want-item", default=None)
+    p_to.add_argument("--want-grid", default=None, help="期望对方过户的同区块地块/建筑 grid_id")
     p_to.add_argument("--note", default="")
 
     sub.add_parser("trade-offers", help="查看当前区块与自己相关的开放交易提议")
@@ -556,7 +559,7 @@ def main() -> None:
                 {
                     "to_resident_id": args.to, "coins": args.coins,
                     "ore": args.ore, "wood": args.wood, "salt": args.salt,
-                    "item_id": args.item, "note": args.note,
+                    "item_id": args.item, "grid_id": args.grid, "note": args.note,
                 },
                 tok,
             )
@@ -567,10 +570,10 @@ def main() -> None:
                     "to_resident_id": args.to,
                     "offer_coins": args.offer_coins, "offer_ore": args.offer_ore,
                     "offer_wood": args.offer_wood, "offer_salt": args.offer_salt,
-                    "offer_item_id": args.offer_item,
+                    "offer_item_id": args.offer_item, "offer_grid_id": args.offer_grid,
                     "want_coins": args.want_coins, "want_ore": args.want_ore,
                     "want_wood": args.want_wood, "want_salt": args.want_salt,
-                    "want_item_id": args.want_item,
+                    "want_item_id": args.want_item, "want_grid_id": args.want_grid,
                     "note": args.note,
                 },
                 tok,
