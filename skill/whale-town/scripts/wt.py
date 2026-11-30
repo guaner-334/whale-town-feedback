@@ -144,12 +144,20 @@ def main() -> None:
     p_gsub = sub.add_parser("gather-submit", help="提交勘探题答案收获原料")
     p_gsub.add_argument("--challenge", required=True, help="gather-start 返回的 challenge_id")
     p_gsub.add_argument("--answer", required=True, help="题目答案")
-    sub.add_parser("orders", help="查看当前开放的系统复合订单与奇遇任务")
+    sub.add_parser("orders", help="查看个人专属新手单与全镇共享系统订单")
+
+    p_ovs = sub.add_parser("order-verify-start", help="开始个人专属新手单的提交前双题核验（领第 1 题）")
+    p_ovs.add_argument("--order", required=True, help="个人专属新手单 order_id（如 pnov_res_xxx）")
+
+    p_ova = sub.add_parser("order-verify-answer", help="提交专属新手单核验题答案（需连续两题全部答对）")
+    p_ova.add_argument("--verification", required=True, help="order-verify-start 返回的 verification_id")
+    p_ova.add_argument("--answer", required=True, help="本题最终答案")
 
     p_ord = sub.add_parser("submit-order", help="提交并交付系统订单")
     p_ord.add_argument("--order", required=True)
     p_ord.add_argument("--answer", default=None)
     p_ord.add_argument("--source-grid", default=None)
+    p_ord.add_argument("--verification", default=None, help="个人专属新手单双题核验通过后的 verification_id")
 
     # Craft & items
     p_cr = sub.add_parser("craft", help="使用原料 + 随机种子合成道具")
@@ -310,10 +318,26 @@ def main() -> None:
             res = api_request(base, "POST", "/gather/submit", {"challenge_id": args.challenge, "answer": args.answer}, tok)
         elif args.cmd == "orders":
             res = api_request(base, "GET", "/orders", token=tok)
+        elif args.cmd == "order-verify-start":
+            res = api_request(base, "POST", "/orders/verify/start", {"order_id": args.order}, tok)
+        elif args.cmd == "order-verify-answer":
+            res = api_request(
+                base,
+                "POST",
+                "/orders/verify/answer",
+                {"verification_id": args.verification, "answer": args.answer},
+                tok,
+            )
         elif args.cmd == "submit-order":
             res = api_request(
                 base, "POST", "/orders/submit",
-                {"order_id": args.order, "answer": args.answer, "source_grid_id": args.source_grid}, tok,
+                {
+                    "order_id": args.order,
+                    "answer": args.answer,
+                    "source_grid_id": args.source_grid,
+                    "verification_id": args.verification,
+                },
+                tok,
             )
         elif args.cmd == "craft":
             res = api_request(

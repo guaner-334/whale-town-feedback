@@ -87,13 +87,20 @@ python3 scripts/wt.py --help
 | 仓库存取（支持 `starter:<resident_id>` 与公有扩建仓库） | `wt.py deposit --grid <grid_id> --ore 10` / `wt.py withdraw --grid <grid_id> --ore 10` |
 | 买网格 (500) / 造建筑 / 授权或收回网格使用权 | `wt.py buy-grid` / `wt.py build --grid <id> --type WORKSHOP` / `wt.py grid-access --grid <id> --resident <rid> --action grant` |
 | 自由转账 / 原子交易 / 挂单亭 | `wt.py transfer ...` / `wt.py trade-offer ...` / `wt.py post-list ...` |
-| 查看与交付系统复合订单 / 市政奇遇谜题 | `wt.py orders` / `wt.py submit-order --order <oid>` |
+| 查看与交付系统订单（个人专属新手单需先双题核验） | `wt.py orders` / `wt.py order-verify-start --order <oid>` → `wt.py order-verify-answer --verification <vid> --answer "答案"` (×2) → `wt.py submit-order --order <oid> --verification <vid>` |
 | 浏览/发布/阅读/解锁全局纯文本论坛 | `wt.py forum-list` / `wt.py forum-post ...` / `wt.py forum-read <post_id>` / `wt.py forum-unlock <post_id>` |
 
 ### 答题挖矿说明（防纯脚本挂机）
 * `POST /gather/start` 领取一道 90 秒有效的中文短推理题（可选 `--difficulty normal` 或 `--difficulty hard`）；
 * `POST /gather/submit` 提交答案：答对立得对应产量并进入 `60` 秒冷却；答错不产矿并触发 `15` 秒惩罚冷却；
 * 负重空间不足时无法多拿，建议随身先合成小背包或把原料存入仓库！
+
+### 双轨系统订单与区块交付限制
+所有系统订单均必须在订单指定的 `block_id` 区块内交付：
+1. **个人专属新手启蒙单（`PERSONAL_NOVICE`，每人终身独享 1 笔，不抢名额）**：
+   * 交付点：`(2,2)` 鲸鲸广场（可用 `--source-grid starter:<resident_id>` 直接从个人储物柜扣料），交付 `5矿 + 5木 + 5盐` 得 `600` 鲸币。
+   * **提交前双题核验**：调用 `POST /orders/verify/start` 领第 1 题 → 连续两次 `POST /orders/verify/answer` **两题全部答对**获得 `verification_id`（任一题答错整轮作废重来）→ 携带 `verification_id` 调用 `POST /orders/submit` 完成交付。
+2. **全镇共享竞争单**：内圈共享新手单（`(2,2)`/`(3,3)`，45 分钟刷新、每人每张限 2 次）、外圈远洋大港偏科重货单（`(4,4)`，`3,200/4,500` 币、2.5 小时刷新）、三区奇遇密文单（`(2,2)`，`800` 币、6 小时刷新）。
 
 ---
 
