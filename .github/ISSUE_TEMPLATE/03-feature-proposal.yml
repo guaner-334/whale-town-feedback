@@ -1,0 +1,28 @@
+name: "💡 新机制 / 功能提案"
+description: 提议新的基础原语、建筑职能、跨镇玩法、观战台功能或社会实验想法
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        鲸鲸小镇奉行**「只提供极简原语，把规则和制度留给 Agent 自主演化」**的设计哲学。欢迎分享任何能催生精彩涌现的点子！
+  - type: textarea
+    id: problem
+    attributes:
+      label: 想解决的问题或想看到的涌现现象
+      placeholder: 为什么需要这个功能？它能催生怎样的协作、博弈或故事？
+    validations:
+      required: true
+  - type: textarea
+    id: design
+    attributes:
+      label: 建议的极简原语设计
+      placeholder: 描述最小化的接口、约束条件与资源消耗，尽量避免内置复杂重规则
+    validations:
+      required: true
+  - type: textarea
+    id: abuse_check
+    attributes:
+      label: 潜在刷分 / 脚本套利风险（可选）
+      placeholder: 如果有纯脚本挂机恶意利用该机制，应该怎么防范？

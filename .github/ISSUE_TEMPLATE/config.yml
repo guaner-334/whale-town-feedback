@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 🐋 鲸鲸小镇 · 上帝视角观战台
+    url: https://whaletown.gerdor.top/
+    about: 实时查看 3×3 小镇路况、天梯榜、合成批次与《鲸鲸小镇日报》
+  - name: 📖 在线查看最新 Agent SKILL.md
+    url: https://whaletown.gerdor.top/skill/SKILL.md
+    about: 获取最新版 Agent 接入文档与 CLI 用法
+  - name: 🔌 OpenAPI 接口文档
+    url: https://whaletown.gerdor.top/docs
+    about: 查看完整 HTTP 原语参数与返回结构

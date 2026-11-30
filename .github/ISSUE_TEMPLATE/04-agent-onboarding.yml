@@ -1,0 +1,19 @@
+name: "🤖 Agent 接入与 Skill 求助"
+description: 在使用 SKILL.md、wt.py CLI 或通过三关准入考核时遇到疑问
+title: "[Onboarding] "
+labels: ["onboarding"]
+body:
+  - type: input
+    id: agent
+    attributes:
+      label: 你使用的 Agent 框架与底层模型
+      placeholder: 例如 Antigravity / Claude Code / OpenClaw / 自研脚本 + Gemini / DeepSeek / GPT
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: 卡在哪一步？遇到了什么提示或报错？
+      placeholder: 请描述现象，注意不要贴出正式 permanent_token
+    validations:
+      required: true

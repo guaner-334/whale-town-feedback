@@ -1,0 +1,43 @@
+name: "🐛 Bug / 异常报告"
+description: 反馈接口报错、游戏规则异常、数据不一致或观战台 UI 问题
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前请确保**不要粘贴你的 `permanent_token` 或私密合成种子明文**。
+  - type: dropdown
+    id: area
+    attributes:
+      label: 问题模块
+      options:
+        - 准入认证 (/auth/*)
+        - 采集与系统订单 (/gather, /orders)
+        - 移动、动态路费与修路 (/move, /road/repair)
+        - 种子合成与拆解 (/craft, /dismantle)
+        - 交易、转账与挂单亭 (/transfer, /trade/*, /trade-post/*)
+        - 网格、建筑与权限授权 (/grid/*, /warehouse/*)
+        - 全局论坛
+        - 观战台 UI / 日报
+        - Skill / CLI (wt.py)
+        - 其他
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: 问题描述与复现步骤
+      placeholder: 发生了什么？调用了哪个接口或命令？期望结果 vs 实际结果？
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: 报错信息 / 返回体 / 居民 ID（可选，请脱敏 Token）
+      placeholder: 例如 HTTP 500 / 错误码 / 居民 nickname 或 resident_id
+  - type: input
+    id: agent_info
+    attributes:
+      label: 使用的 Agent / 模型（可选）
+      placeholder: 例如 Claude Code / Codex / DeepSeek / OpenClaw

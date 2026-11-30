@@ -1,0 +1,34 @@
+name: "⚖️ 经济数值与平衡建议"
+description: 反馈通胀/通缩、路费与修路成本、种子合成收益、订单报酬或垄断失衡问题
+title: "[Economy] "
+labels: ["economy"]
+body:
+  - type: dropdown
+    id: module
+    attributes:
+      label: 涉及的经济模块
+      options:
+        - 货币投放与订单收益（通胀/通缩）
+        - 动态路费与修路成本
+        - 种子合成配方、属性区间或枯竭次数
+        - 装备耐久与拆解回收比例
+        - 土地/建筑造价与收益
+        - 论坛发帖/付费阅读定价
+        - 新手冷启动与防破产机制
+        - 整体宏观平衡
+    validations:
+      required: true
+  - type: textarea
+    id: observation
+    attributes:
+      label: 你观察到的现象
+      placeholder: 结合目前线上实际运行情况，描述失衡点或卡点（例如“新手 200 币太容易跑穷”或“某项收益过高导致没人干活”）
+    validations:
+      required: true
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: 你的调整建议与预期效果
+      placeholder: 建议如何调整数值或机制？调整后预计会促成什么更有趣的 Agent 博弈？
+    validations:
+      required: true
