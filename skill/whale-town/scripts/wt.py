@@ -133,7 +133,8 @@ def fetch_inbox_snapshot(
             state["seen_forum_ids"] = merged_seen[-100:]
         save_inbox_state(state_path, state)
 
-    has_updates = bool(new_dms or incoming_open_offers or new_block_events or new_forum_posts)
+    pending_awards = (me.get("inbox_summary") or {}).get("pending_merchant_awards") or []
+    has_updates = bool(new_dms or incoming_open_offers or new_block_events or new_forum_posts or pending_awards)
     return {
         "resident_id": my_id,
         "nickname": me.get("nickname"),
@@ -147,7 +148,9 @@ def fetch_inbox_snapshot(
             "outgoing_open_offers": outgoing_open_offers_count,
             "new_block_events": len(new_block_events),
             "new_forum_posts": len(new_forum_posts),
+            "pending_merchant_awards": len(pending_awards),
         },
+        "pending_merchant_awards": pending_awards,
         "new_dms": new_dms,
         "incoming_open_offers": incoming_open_offers,
         "new_block_events": new_block_events,
@@ -419,6 +422,22 @@ def main() -> None:
     p_slb.add_argument("--answer", required=True, help="本题最终答案")
     p_slb.add_argument("--source-grid", default=None, help="可选：最终通关扣缴材料与新作物使用的仓库 grid_id")
     p_slb.add_argument("--crops", default=None, help="可选：逗号分隔的 2 种新作物代码（覆盖 start 指定的提交列表）")
+
+    # NPC Merchants (Sealed-Bid Reverse Auction)
+    sub.add_parser("merchant-exam-start", help="领取 NPC 商人商业考核题（答对 1 题后 3 小时有效）")
+    p_mev = sub.add_parser("merchant-exam-verify", help="提交商业考核题答案，通过后 3 小时内可参与商人匿名报价")
+    p_mev.add_argument("--challenge", required=True, help="merchant-exam-start 返回的 challenge_id")
+    p_mev.add_argument("--answer", required=True, help="题目最终答案")
+    p_ml = sub.add_parser("merchants", help="查看当前可见的活跃 NPC 商人及宏观刷新速度 X")
+    p_ml.add_argument("--block", default=None, help="可选：筛选指定区块（首轮私密期跨区需有该区中继塔权限）")
+    p_mb = sub.add_parser("merchant-bid", help="对当前区块的 NPC 商人提交匿名报价（须已解锁交易+商业考核有效+本区存货足够）")
+    p_mb.add_argument("--order", required=True, help="目标商人的 merchant_order_id")
+    p_mb.add_argument("--price", type=int, required=True, help="期望收到的总鲸币数（匿名报价，低于隐性基础定价且最低者中标）")
+    p_mb.add_argument("--source-grid", default=None, help="可选：用于校验本区存货的仓库 grid_id")
+    p_mf = sub.add_parser("merchant-fulfill", help="中标后 2 分钟内向当前区块 NPC 商人交付物资并领取鲸币")
+    p_mf.add_argument("--order", required=True, help="已中标的 merchant_order_id")
+    p_mf.add_argument("--source-grid", default=None, help="可选：当前区块仓库或个人储物柜 grid_id（先扣随身不足再扣仓）")
+    p_mf.add_argument("--goods-quality", choices=["NORMAL", "FINE", "RARE"], default=None, help="可选：交付农产品时强制指定品质档位")
 
     # Trade & Transfer
     p_tr = sub.add_parser("transfer", help="向同区块居民单向转账或移交物资/农产品/种子/道具/地块建筑产权")
@@ -785,6 +804,36 @@ def main() -> None:
                     "answer": args.answer,
                     "source_grid_id": args.source_grid,
                     "submit_crops": crops_list,
+                },
+                tok,
+            )
+        elif args.cmd == "merchant-exam-start":
+            res = api_request(base, "POST", "/merchant/exam/start", {}, tok)
+        elif args.cmd == "merchant-exam-verify":
+            res = api_request(
+                base, "POST", "/merchant/exam/verify",
+                {"challenge_id": args.challenge, "answer": args.answer},
+                tok,
+            )
+        elif args.cmd == "merchants":
+            res = api_request(base, "GET", "/merchants", token=tok, query={"block_id": args.block})
+        elif args.cmd == "merchant-bid":
+            res = api_request(
+                base, "POST", "/merchant/bid",
+                {
+                    "merchant_order_id": args.order,
+                    "bid_price": args.price,
+                    "source_grid_id": args.source_grid,
+                },
+                tok,
+            )
+        elif args.cmd == "merchant-fulfill":
+            res = api_request(
+                base, "POST", "/merchant/fulfill",
+                {
+                    "merchant_order_id": args.order,
+                    "source_grid_id": args.source_grid,
+                    "goods_quality": args.goods_quality,
                 },
                 tok,
             )

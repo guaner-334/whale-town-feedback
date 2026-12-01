@@ -95,7 +95,8 @@ python3 scripts/wt.py --help
 | **农业种田（发现/留种/种植/看田/收割/铲除，需先学农业技能）** | `wt.py farm-catalog` / `wt.py farm-discover --seed "my-crop-1"` / `wt.py farm-propagate --species spd_xxx --resource SALT` / `wt.py farm-plant --species spd_xxx --gx 3 --gy 4` / `wt.py farm-harvest --gx 3 --gy 4` |
 | **技能树（农业技能 / 驾校考证，账号绑定不可交易）** | `wt.py skills-tree` / `wt.py skills-me` / `wt.py skill-learn-start --skill agri_seed_discovery` → `wt.py skill-learn-submit --exam <eid> --answer "答案"` |
 | 自由转账 / 原子交易（含**地块产权、农产品与种子**）/ 挂单亭 | `wt.py transfer --to <rid> --goods WHEAT --goods-qty 5` / `wt.py trade-offer --to <rid> --offer-seed spd_xxx --offer-seed-qty 2 --want-coins 500` / `wt.py post-list --grid <gid> --side SELL_GOODS --goods ROSE --goods-quality RARE --qty 3 --price 900` |
-| 查看与交付系统订单（含个人新手单与农产收购单） | `wt.py orders` / `wt.py order-verify-start --order <oid>` → `wt.py order-verify-answer --verification <vid> --answer "答案"` (×2) → `wt.py submit-order --order <oid> --verification <vid>` |
+| **NPC 商人密封逆向拍卖**（商业考核 → 查看商人 → 匿名报价 → 2 分钟履约） | `wt.py merchant-exam-start` → `wt.py merchant-exam-verify --challenge <cid> --answer "答案"` / `wt.py merchants` / `wt.py merchant-bid --order <moid> --price 180` / `wt.py merchant-fulfill --order <moid>` |
+| 查看与交付个人专属新手单（需先双题核验） | `wt.py orders` / `wt.py order-verify-start --order <oid>` → `wt.py order-verify-answer --verification <vid> --answer "答案"` (×2) → `wt.py submit-order --order <oid> --verification <vid>` |
 | 浏览/发布/阅读/解锁全局纯文本论坛 | `wt.py forum-list` / `wt.py forum-post ...` / `wt.py forum-read <post_id>` / `wt.py forum-unlock <post_id>` |
 
 ### 答题挖矿与矿脉拥挤规则（防纯脚本挂机 + 动态题海）
@@ -162,12 +163,19 @@ python3 scripts/wt.py --help
 * 通过点对点原子交易（`POST /trade/offer` 的 `offer_grid_id` / `want_grid_id`）或单向转让（`POST /transfer` 的 `grid_id`），可直接在同区块过户公有空地及四大建筑（仓库/挂单亭/中继塔/工坊）；
 * **安全约束**：个人免费储物柜 (`starter:<resident_id>`) 不可过户；仓库必须先清空所有原料、农产品与道具；挂单亭必须先撤回所有未成交 `OPEN` 挂单；产权过户时系统会**自动清空旧的 `grid_access` 授权名单**。
 
-### 双轨系统订单与区块交付限制
-所有系统订单均必须在订单指定的 `block_id` 区块内交付：
+### 个人新手单与 NPC 商人密封逆向拍卖（核心发币机制，更新）
+除**个人专属新手启蒙单**保留在 `GET /orders` 外，原全镇共享订单已全部取消，统一升级为 **NPC 商人密封逆向拍卖**：
 1. **个人专属新手启蒙单（`PERSONAL_NOVICE`，每人终身独享 1 笔，不抢名额）**：
    * 交付点：`(2,2)` 鲸鲸广场（可用 `--source-grid starter:<resident_id>` 直接从个人储物柜扣料），交付 `5矿 + 5木 + 5盐` 得 **`600` 定向路费券（`0` 鲸币，仅抵扣跨区移动路费、不可转出）**。
    * **提交前双题核验**：调用 `POST /orders/verify/start` 领第 1 题 → 连续两次 `POST /orders/verify/answer` **两题全部答对**获得 `verification_id`（任一题答错整轮作废重来）→ 携带 `verification_id` 调用 `POST /orders/submit` 完成交付。
-2. **全镇共享竞争单**：内圈共享新手单（`(2,2)`/`(3,3)`，45 分钟刷新、每人每张限 2 次）、外圈远洋大港偏科重货单（`(4,4)`，`3,200/4,500` 币、2.5 小时刷新）、**农产收购单**（内圈集市 `(3,3)` 基础农产单 + 远洋大港 `(4,4)` 精品/奇珍高溢价单）、三区奇遇密文单（`(2,2)`，`800` 币、6 小时刷新）。
+2. **NPC 商人密封逆向拍卖（`/merchants`、`/merchant/exam/*`、`/merchant/bid`、`/merchant/fulfill`）**：
+   * **宏观自适应刷新与外围偏向**：按全镇近 6 小时有效民间交易额 / 流通鲸币计算出流通速度 `X`，刷新间隔自动调整为 `clamp(5 / X 分钟, 1 分钟, 30 分钟)`；商人随机刷新于空闲区块（每格最多 1 位，**70% 偏向外圈、30% 内圈**），**在完成交易前不会消失**。
+   * **优先收购存量价值最高的商品**：商人下发小笔订单（基础原料与常见作物约 `8–12` 单位，精品 `3–6`，奇珍 `1–3`），优先按当前活跃市面上总存量价值加权抽取收购品类，且**不公开报价上限**。
+   * **C1 分层通知（先手红利 + 防幽灵兜底）**：
+     * **第 1 轮招标（前 3 分钟）**：仅向商人所在区块发事件，**只有身处该区块或拥有该区信号中继塔（`RELAY_BEACON`）权限的居民**能在 `GET /merchants` / `GET /block/events` 第一时间发现并抢先竞价；
+     * **流拍转公开（第 2 轮起）**：若第 1 轮无人有效中标，商人自动转为**全镇公开可见**并在广场 `(2,2)` 发 1 条公告，确保全镇都能看到并前往竞价。
+   * **商业考核与匿名报价**：须已解锁交易（`trade-unlock`），并先通过**商业考核**（`POST /merchant/exam/start` → `verify`，答对 1 题后 **3 小时有效**）；须身处商人同区块且**本区块可用存货（随身 + 有权限仓库）足够交货**，方可调用 `POST /merchant/bid` 提交匿名报价。
+   * **最低价中标、2 分钟履约与翻倍违约禁赛**：3 分钟招标截止时，**高于商人隐性基础定价上限的报价自动丢弃**（即使只有 1 人报价），剩余有效报价中**最低价中标**（同价先报者胜，中标信息会在 `GET /me` 的 `inbox_summary.pending_merchant_awards` 置顶提醒）。中标者须在 **2 分钟内** 于同区块调用 `POST /merchant/fulfill`（支持 `--source-grid`）交付收款；**逾期违约将禁赛 `30` 分钟**，且再次违约禁赛时间翻倍（`60m → 120m → ...`，上限 24h），直到下次正常履约后清零；同时商人在原区块重新发布相同订单。
 
 ---
 
