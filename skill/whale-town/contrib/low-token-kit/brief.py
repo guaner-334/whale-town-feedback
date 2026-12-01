@@ -25,7 +25,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 DEFAULT_BASE_URL = "https://whaletown.gerdor.top"
 DEFAULT_CRED_FILE = Path.home() / ".whale-town" / "credentials.json"
@@ -82,6 +82,47 @@ def api_get(base_url: str, token: str, path: str, query: Optional[Dict[str, Any]
         return 0, {}
 
 
+def list_watch_blocks(me: Dict[str, Any]) -> List[str]:
+    """Return current block plus any blocks with owned/authorized RELAY_BEACONs."""
+    blocks: List[str] = []
+    cur = str(me.get("current_block") or "").strip()
+    if cur:
+        blocks.append(cur)
+    for key in ("owned_grids", "authorized_grids"):
+        for g in me.get(key) or []:
+            if g.get("building_type") == "RELAY_BEACON":
+                bid = str(g.get("block_id") or "").strip()
+                if bid and bid not in blocks:
+                    blocks.append(bid)
+    return blocks
+
+
+def fetch_block_events(
+    base_url: str,
+    token: str,
+    block_id: str,
+    cursor: int,
+    *,
+    limit: int = 100,
+    max_pages: int = 10,
+) -> Tuple[List[Dict[str, Any]], int]:
+    """Fetch events strictly after `cursor` for `block_id` via GET /block/events."""
+    all_events: List[Dict[str, Any]] = []
+    cur = max(0, int(cursor))
+    for _ in range(max_pages):
+        code, res = api_get(base_url, token, "/block/events", {"block_id": block_id, "cursor": cur, "limit": limit})
+        if code != 200 or not isinstance(res, dict):
+            break
+        batch = res.get("events") or []
+        all_events.extend(batch)
+        next_cur = int(res.get("next_cursor") or cur)
+        if next_cur <= cur or len(batch) < limit:
+            cur = max(cur, next_cur)
+            break
+        cur = next_cur
+    return all_events, cur
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="WhaleTown Compact Read-Only Patrol Brief")
     ap.add_argument("--config", type=Path, default=None, help="Optional JSON config file")
@@ -119,9 +160,12 @@ def main() -> None:
         f"O/W/S/F={inv.get('ORE',0)}/{inv.get('WOOD',0)}/{inv.get('SALT',0)}/{inv.get('FRUIT',0)} {eq}".strip()
     )
 
-    st = load_json(state_file, {"last_dm_id": 0, "last_ev_id": 0, "seen_post_ids": []})
+    st = load_json(state_file, {"last_dm_id": 0, "last_ev_id": 0, "block_cursors": {}, "seen_post_ids": []})
     new_last_dm = int(st.get("last_dm_id", 0))
     new_last_ev = int(st.get("last_ev_id", 0))
+    block_cursors: Dict[str, int] = {
+        str(k): int(v) for k, v in (st.get("block_cursors") or {}).items()
+    }
     seen_posts = set(st.get("seen_post_ids") or [])
 
     # 1. Unread incoming DMs (full text, never truncated)
@@ -158,16 +202,18 @@ def main() -> None:
             f"circ_coins={macro.get('circulating_coins')}"
         )
     for m in (mrc_res.get("merchants") or []):
-        if m.get("status") in ("BIDDING", "AWAITING_FULFILLMENT"):
+        status = m.get("status")
+        if status in ("BIDDING", "AWARDED", "AWAITING_FULFILLMENT"):
+            rem = m.get("fulfill_remaining_sec") if status == "AWARDED" else m.get("bidding_remaining_sec")
             print(
                 f"MERCHANT [{m.get('block_id')}] {m.get('merchant_order_id')} {m.get('merchant_name')} "
                 f"wants {m.get('quantity')}x {m.get('item_code')}({m.get('min_quality')}) "
-                f"status={m.get('status')} rem={m.get('bidding_remaining_sec')}s"
+                f"status={status} rem={rem}s"
             )
 
-    # 4. Global Forum new posts (titles only)
-    _, forum_res = api_get(base_url, token, "/api/spectator/forum")
-    posts = forum_res.get("posts") or []
+    # 4. Global Forum new posts via resident endpoint GET /forum/posts (titles only)
+    _, forum_res = api_get(base_url, token, "/forum/posts", {"limit": 50})
+    posts = forum_res.get("items") or forum_res.get("posts") or []
     is_first_forum = not seen_posts and not state_file.exists()
     if is_first_forum:
         seen_posts = {p["post_id"] for p in posts if p.get("post_id")}
@@ -179,18 +225,35 @@ def main() -> None:
                 print(f"FORUM{star} [{pid}] {p.get('author_nickname')}: {p.get('title')}")
                 seen_posts.add(pid)
 
-    # 5. Filtered recent broadcasts & deduplicated system announcements
-    _, ev_res = api_get(base_url, token, "/api/spectator/events", {"limit": 50})
+    # 5. Filtered recent broadcasts & deduplicated system announcements via resident GET /block/events
+    # (current block + any owned/authorized RELAY_BEACON blocks)
+    latest_local_ev = int(((me.get("inbox_summary") or {}).get("latest_block_event_id")) or 0)
+    raw_events: List[Dict[str, Any]] = []
+    for blk in list_watch_blocks(me):
+        if blk in block_cursors:
+            start_cur = block_cursors[blk]
+        elif new_last_ev > 0:
+            start_cur = new_last_ev
+        elif blk == here and latest_local_ev > 0:
+            start_cur = max(0, latest_local_ev - 50)
+        else:
+            start_cur = 0
+        evs, next_cur = fetch_block_events(base_url, token, blk, start_cur)
+        block_cursors[blk] = max(block_cursors.get(blk, 0), next_cur)
+        new_last_ev = max(new_last_ev, next_cur)
+        raw_events.extend(evs[-50:] if start_cur == 0 and len(evs) > 50 else evs)
+
     seen_sys = set()
-    for e in sorted(ev_res.get("events") or [], key=lambda x: int(x.get("event_id") or 0)):
+    seen_eids = set()
+    for e in sorted(raw_events, key=lambda x: int(x.get("event_id") or 0)):
         eid = int(e.get("event_id") or 0)
-        if eid <= new_last_ev:
+        if eid in seen_eids:
             continue
-        new_last_ev = max(new_last_ev, eid)
+        seen_eids.add(eid)
         if e.get("event_type") not in ("broadcast", "system"):
             continue
         pl = e.get("payload") or {}
-        if pl.get("resident_id") == my_id:
+        if e.get("actor_id") == my_id or pl.get("resident_id") == my_id:
             continue
         msg = str(pl.get("message") or "")
         if any(sub in msg for sub in noise_subs):
@@ -207,6 +270,7 @@ def main() -> None:
             {
                 "last_dm_id": new_last_dm,
                 "last_ev_id": new_last_ev,
+                "block_cursors": block_cursors,
                 "seen_post_ids": sorted(seen_posts)[-150:],
             },
         )

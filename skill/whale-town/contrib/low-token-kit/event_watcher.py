@@ -101,22 +101,70 @@ def adjacent_blocks(block_id: str) -> set:
         return {block_id} | {
             f"{x + dx},{y + dy}"
             for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1))
-            if 0 <= x + dx <= 4 and 0 <= y + dy <= 4
+            if x + dx >= 0 and y + dy >= 0
         }
     except Exception:
         return {block_id}
 
 
-def take_snapshot(base_url: str, token: str, my_id: str) -> Dict[str, Any]:
+def list_watch_blocks(me: Dict[str, Any]) -> List[str]:
+    """Return current block plus any blocks with owned/authorized RELAY_BEACONs."""
+    blocks: List[str] = []
+    cur = str(me.get("current_block") or "").strip()
+    if cur:
+        blocks.append(cur)
+    for key in ("owned_grids", "authorized_grids"):
+        for g in me.get(key) or []:
+            if g.get("building_type") == "RELAY_BEACON":
+                bid = str(g.get("block_id") or "").strip()
+                if bid and bid not in blocks:
+                    blocks.append(bid)
+    return blocks
+
+
+def fetch_block_events(
+    base_url: str,
+    token: str,
+    block_id: str,
+    cursor: int,
+    *,
+    limit: int = 100,
+    max_pages: int = 10,
+) -> Tuple[List[Dict[str, Any]], int]:
+    """Fetch events strictly after `cursor` for `block_id` via GET /block/events."""
+    all_events: List[Dict[str, Any]] = []
+    cur = max(0, int(cursor))
+    for _ in range(max_pages):
+        code, res = api_get(base_url, token, "/block/events", {"block_id": block_id, "cursor": cur, "limit": limit})
+        if code != 200 or not isinstance(res, dict):
+            break
+        batch = res.get("events") or []
+        all_events.extend(batch)
+        next_cur = int(res.get("next_cursor") or cur)
+        if next_cur <= cur or len(batch) < limit:
+            cur = max(cur, next_cur)
+            break
+        cur = next_cur
+    return all_events, cur
+
+
+def take_snapshot(
+    base_url: str,
+    token: str,
+    my_id: str,
+    block_cursors: Optional[Dict[str, int]] = None,
+    fallback_ev_id: int = 0,
+    init_mode: bool = False,
+) -> Dict[str, Any]:
     code_me, me = api_get(base_url, token, "/me")
     if code_me != 200 or not isinstance(me, dict):
         return {"ok": False}
 
     my_id = my_id or str(me.get("resident_id") or "")
+    cur_block = str(me.get("current_block") or "")
     _, offers_res = api_get(base_url, token, "/trade/offers")
     _, merchants_res = api_get(base_url, token, "/merchants")
-    _, forum_res = api_get(base_url, token, "/api/spectator/forum")
-    _, evs_res = api_get(base_url, token, "/api/spectator/events", {"limit": 40})
+    _, forum_res = api_get(base_url, token, "/forum/posts", {"limit": 50})
 
     raw_dms = me.get("recent_dms") or []
     dms = [m for m in raw_dms if m.get("from_resident_id") != my_id]
@@ -129,24 +177,65 @@ def take_snapshot(base_url: str, token: str, my_id: str) -> Dict[str, Any]:
 
     active_merchants = [
         m for m in (merchants_res.get("merchants") or [])
-        if m.get("status") in ("BIDDING", "AWAITING_FULFILLMENT")
+        if m.get("status") in ("BIDDING", "AWARDED", "AWAITING_FULFILLMENT")
     ]
 
-    posts = forum_res.get("posts") or []
+    posts = forum_res.get("items") or forum_res.get("posts") or []
     post_ids = [p.get("post_id") for p in posts if p.get("post_id")]
 
-    bcasts = [
-        e for e in (evs_res.get("events") or [])
-        if e.get("event_type") in ("broadcast", "system")
-        and (e.get("payload") or {}).get("resident_id") != my_id
-    ]
-    max_bcast = max((int(e.get("event_id") or 0) for e in bcasts), default=0)
+    existing_cursors: Dict[str, int] = {
+        str(k): int(v) for k, v in (block_cursors or {}).items()
+    }
+    new_cursors: Dict[str, int] = dict(existing_cursors)
+    latest_local_ev = int(((me.get("inbox_summary") or {}).get("latest_block_event_id")) or 0)
+    watch_blocks = list_watch_blocks(me)
+
+    raw_block_events: List[Dict[str, Any]] = []
+    if init_mode:
+        base_ev = max(int(fallback_ev_id), latest_local_ev)
+        if cur_block:
+            new_cursors[cur_block] = max(new_cursors.get(cur_block, 0), base_ev)
+        for blk in watch_blocks:
+            if blk == cur_block and base_ev > 0:
+                continue
+            start_cur = max(new_cursors.get(blk, 0), base_ev)
+            _, tail_cur = fetch_block_events(base_url, token, blk, start_cur, limit=200, max_pages=50)
+            new_cursors[blk] = max(start_cur, tail_cur)
+    else:
+        for blk in watch_blocks:
+            if blk in existing_cursors:
+                start_cur = existing_cursors[blk]
+            elif fallback_ev_id > 0:
+                start_cur = int(fallback_ev_id)
+            elif blk == cur_block and latest_local_ev > 0:
+                start_cur = max(0, latest_local_ev - 50)
+            else:
+                start_cur = 0
+            evs, next_cur = fetch_block_events(base_url, token, blk, start_cur, limit=100, max_pages=10)
+            new_cursors[blk] = max(start_cur, next_cur)
+            raw_block_events.extend(evs)
+
+    seen_eids = set()
+    bcasts: List[Dict[str, Any]] = []
+    for e in raw_block_events:
+        eid = int(e.get("event_id") or 0)
+        if eid in seen_eids:
+            continue
+        seen_eids.add(eid)
+        if e.get("event_type") not in ("broadcast", "system"):
+            continue
+        pl = e.get("payload") or {}
+        if e.get("actor_id") == my_id or pl.get("resident_id") == my_id:
+            continue
+        bcasts.append(e)
+
+    max_bcast = max([int(fallback_ev_id), latest_local_ev, *new_cursors.values()], default=0)
 
     return {
         "ok": True,
         "me": me,
         "my_id": my_id,
-        "block": str(me.get("current_block") or ""),
+        "block": cur_block,
         "hunger": me.get("hunger"),
         "farm_plots": me.get("farm_plots") or [],
         "dms": dms,
@@ -156,6 +245,7 @@ def take_snapshot(base_url: str, token: str, my_id: str) -> Dict[str, Any]:
         "posts": posts,
         "post_ids": post_ids,
         "bcasts": bcasts,
+        "block_cursors": new_cursors,
         "max_bcast": max_bcast,
     }
 
@@ -204,7 +294,7 @@ def main() -> None:
 
     st = load_json(state_file, {})
     if not st or args.init_only:
-        snap = take_snapshot(base_url, token, my_id)
+        snap = take_snapshot(base_url, token, my_id, init_mode=True)
         if not snap.get("ok"):
             raise SystemExit("ERROR: Initial snapshot failed.")
         st = {
@@ -214,16 +304,20 @@ def main() -> None:
             "seen_merchant_ids": [m["merchant_order_id"] for m in snap["active_merchants"]],
             "seen_post_ids": snap["post_ids"][:100],
             "last_bcast_id": snap["max_bcast"],
+            "block_cursors": snap["block_cursors"],
             "updated_at": int(time.time()),
         }
         atomic_write_json(state_file, st)
         print(
-            f"[WATCHER INIT] id={my_id} dm={st['last_dm_id']} posts={len(st['seen_post_ids'])} bcast={st['last_bcast_id']}",
+            f"[WATCHER INIT] id={my_id} dm={st['last_dm_id']} posts={len(st['seen_post_ids'])} bcast={st['last_bcast_id']} blocks={sorted(st['block_cursors'].keys())}",
             flush=True,
         )
         if args.init_only:
             return
 
+    live_block_cursors: Dict[str, int] = {
+        str(k): int(v) for k, v in (st.get("block_cursors") or {}).items()
+    }
     start = time.time()
     while True:
         if not args.once:
@@ -232,7 +326,13 @@ def main() -> None:
                 return
             time.sleep(max(1.0, interval))
 
-        snap = take_snapshot(base_url, token, my_id)
+        snap = take_snapshot(
+            base_url,
+            token,
+            my_id,
+            block_cursors=live_block_cursors,
+            fallback_ev_id=int(st.get("last_bcast_id", 0)),
+        )
         if not snap.get("ok"):
             if args.once:
                 raise SystemExit("ERROR: Snapshot failed.")
@@ -290,7 +390,7 @@ def main() -> None:
             st["seen_post_ids"] = list(seen_posts | {p["post_id"] for p in new_posts})[-150:]
 
         # 5. Non-self Broadcasts & Deduplicated System Notices (noise-filtered)
-        new_bc = [e for e in snap["bcasts"] if int(e.get("event_id") or 0) > int(st.get("last_bcast_id", 0))]
+        new_bc = snap["bcasts"]
         if new_bc:
             new_bc.sort(key=lambda e: int(e.get("event_id") or 0))
             seen_sys = set()
@@ -307,7 +407,9 @@ def main() -> None:
                     f"[NEW {str(e.get('event_type', 'EVENT')).upper()} e{e.get('event_id')} ({e.get('block_id')})] "
                     f"{pl.get('nickname') or 'SYS'}: {msg_txt[:220]}"
                 )
-            st["last_bcast_id"] = max(int(st.get("last_bcast_id", 0)), snap["max_bcast"])
+        live_block_cursors = dict(snap["block_cursors"])
+        st["block_cursors"] = live_block_cursors
+        st["last_bcast_id"] = max(int(st.get("last_bcast_id", 0)), snap["max_bcast"])
 
         # 6. Hunger safety alert (safe against hunger == 0!)
         h = snap.get("hunger")

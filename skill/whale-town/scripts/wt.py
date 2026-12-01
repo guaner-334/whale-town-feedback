@@ -506,7 +506,8 @@ def main() -> None:
     p_pl.add_argument("--item", default=None)
     p_pl.add_argument("--price", type=int, required=True)
 
-    sub.add_parser("post-listings", help="查看当前区块挂单亭的所有在售/收购挂单")
+    p_pls = sub.add_parser("post-listings", help="查看当前区块挂单亭的所有在售/收购挂单")
+    p_pls.add_argument("--grid-id", default=None, help="可选：只查看指定挂单亭 grid_id 下的挂单")
     p_pf = sub.add_parser("post-fill", help="成交挂单亭挂单")
     p_pf.add_argument("listing_id")
     p_pc = sub.add_parser("post-cancel", help="撤回自己的挂单")
@@ -895,7 +896,10 @@ def main() -> None:
                 tok,
             )
         elif args.cmd == "post-listings":
-            res = api_request(base, "GET", "/trade-post/listings", token=tok)
+            path = "/trade-post/listings"
+            if args.grid_id:
+                path += f"?{urllib.parse.urlencode({'grid_id': args.grid_id})}"
+            res = api_request(base, "GET", path, token=tok)
         elif args.cmd == "post-fill":
             res = api_request(base, "POST", "/trade-post/fill", {"listing_id": args.listing_id}, tok)
         elif args.cmd == "post-cancel":
