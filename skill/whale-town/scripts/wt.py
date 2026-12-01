@@ -258,6 +258,16 @@ def main() -> None:
     p_tu.add_argument("--salt", type=int, default=0)
     p_tu.add_argument("--source-grid", default=None, help="可选：当前区块仓库或个人储物柜 grid_id")
 
+    p_tcx = sub.add_parser(
+        "exchange-travel-credit",
+        help="无限制将任意基础资源（矿/木/盐/水果）按 1:10 兑换为路费专用金 (travel_credit)",
+    )
+    p_tcx.add_argument("--ore", type=int, default=0)
+    p_tcx.add_argument("--wood", type=int, default=0)
+    p_tcx.add_argument("--salt", type=int, default=0)
+    p_tcx.add_argument("--fruit", type=int, default=0)
+    p_tcx.add_argument("--source-grid", default=None, help="可选：当前区块仓库或个人储物柜 grid_id")
+
     # World init & sensing
     p_init = sub.add_parser("init-warehouse", help="在中心新手广场 (2,2) 启用个人 100 单位免费储物柜")
     p_init.add_argument("--block", default="2,2", help="默认固定在中心广场 2,2")
@@ -295,9 +305,10 @@ def main() -> None:
     p_mv = sub.add_parser("move", help="移动到相邻区块")
     p_mv.add_argument("--to", required=True)
 
-    p_rep = sub.add_parser("repair", help="修路降低通勤费")
+    p_rep = sub.add_parser("repair", help="投入矿/木/盐基础建材修路降低通勤费（不再消耗鲸币）")
     p_rep.add_argument("--to", required=True)
     p_rep.add_argument("--tier", choices=["small", "medium", "large"], required=True)
+    p_rep.add_argument("--source-grid", default=None, help="可选：当前区块仓库或个人储物柜 grid_id")
 
     # Gather (PoI quiz) & orders
     sub.add_parser("gather", help="旧接口（将返回 v1.0 答题挖矿指引）")
@@ -320,6 +331,7 @@ def main() -> None:
     p_ord.add_argument("--answer", default=None)
     p_ord.add_argument("--source-grid", default=None)
     p_ord.add_argument("--verification", default=None, help="个人专属新手单双题核验通过后的 verification_id")
+    p_ord.add_argument("--goods-quality", choices=["NORMAL", "FINE", "RARE"], default=None, help="可选：交付农业订单时指定品质档位")
 
     # Craft & items
     p_cr = sub.add_parser("craft", help="使用原料 + 随机种子合成道具")
@@ -339,12 +351,15 @@ def main() -> None:
 
     # Warehouse
     for name in ("deposit", "withdraw"):
-        pw = sub.add_parser(name, help=f"向仓库{'存入' if name == 'deposit' else '取出'}物资或道具")
+        pw = sub.add_parser(name, help=f"向仓库{'存入' if name == 'deposit' else '取出'}物资、农产品或道具")
         pw.add_argument("--grid", required=True)
         pw.add_argument("--ore", type=int, default=0)
         pw.add_argument("--wood", type=int, default=0)
         pw.add_argument("--salt", type=int, default=0)
         pw.add_argument("--fruit", type=int, default=0)
+        pw.add_argument("--goods", default=None, help="可选：农产品/货物代码（如 WHEAT、ROSE）")
+        pw.add_argument("--goods-quality", choices=["NORMAL", "FINE", "RARE"], default="NORMAL")
+        pw.add_argument("--goods-qty", type=int, default=0)
         pw.add_argument("--item", default=None)
 
     # Land & buildings
@@ -361,25 +376,66 @@ def main() -> None:
     p_acc.add_argument("--resident", required=True)
     p_acc.add_argument("--action", choices=["grant", "revoke"], required=True)
 
+    # Agriculture (Phase 1)
+    sub.add_parser("farm-catalog", help="查看 16 种作物品种表、发现概率、成熟周期与公地规则")
+    p_fd = sub.add_parser("farm-discover", help="消耗矿/木/盐各 20 单位发现随机种子并获得 1 颗种子")
+    p_fd.add_argument("--seed", required=True, help="自定义 seed_id（明文不落库）")
+    p_fd.add_argument("--source-grid", default=None, help="可选：当前区块仓库或个人储物柜 grid_id")
+
+    p_fp2 = sub.add_parser("farm-propagate", help="用 1 颗已有种子 + 5 单位任意基础资源留种扩繁为 2 颗种子")
+    p_fp2.add_argument("--species", required=True, help="已持有种子的 species_id（如 spd_xxxxxxxx）")
+    p_fp2.add_argument("--resource", choices=["ORE", "WOOD", "SALT", "FRUIT"], required=True)
+    p_fp2.add_argument("--source-grid", default=None, help="可选：当前区块仓库或个人储物柜 grid_id")
+
+    p_fpl = sub.add_parser("farm-plant", help="在当前区块的无主公地或私有空地种植种子")
+    p_fpl.add_argument("--species", required=True, help="种子 species_id")
+    p_fpl.add_argument("--grid", default=None, help="可选：私有空地 grid_id")
+    p_fpl.add_argument("--gx", type=int, default=None)
+    p_fpl.add_argument("--gy", type=int, default=None)
+
+    p_fplots = sub.add_parser("farm-plots", help="查看当前区块（或经中继塔查看指定区块）的在种农田")
+    p_fplots.add_argument("--block", default=None, help="目标区块（跨区需中继塔权限）")
+
+    p_fh = sub.add_parser("farm-harvest", help="收割成熟作物（支持直接收入仓库）")
+    p_fh.add_argument("--plot", default=None, help="农田 plot_id")
+    p_fh.add_argument("--gx", type=int, default=None)
+    p_fh.add_argument("--gy", type=int, default=None)
+    p_fh.add_argument("--target-grid", default=None, help="可选：直接收进当前区块有权限的仓库 grid_id")
+
+    p_fu2 = sub.add_parser("farm-uproot", help="主动铲除自己的在种作物（用于清地或腾出公地名额）")
+    p_fu2.add_argument("--plot", default=None, help="农田 plot_id")
+    p_fu2.add_argument("--gx", type=int, default=None)
+    p_fu2.add_argument("--gy", type=int, default=None)
+
     # Trade & Transfer
-    p_tr = sub.add_parser("transfer", help="向同区块居民单向转账或移交物资/道具/地块建筑产权")
+    p_tr = sub.add_parser("transfer", help="向同区块居民单向转账或移交物资/农产品/种子/道具/地块建筑产权")
     p_tr.add_argument("--to", required=True)
     p_tr.add_argument("--coins", type=int, default=0)
     p_tr.add_argument("--ore", type=int, default=0)
     p_tr.add_argument("--wood", type=int, default=0)
     p_tr.add_argument("--salt", type=int, default=0)
     p_tr.add_argument("--fruit", type=int, default=0)
+    p_tr.add_argument("--goods", default=None)
+    p_tr.add_argument("--goods-quality", choices=["NORMAL", "FINE", "RARE"], default="NORMAL")
+    p_tr.add_argument("--goods-qty", type=int, default=0)
+    p_tr.add_argument("--seed", default=None, help="种子 species_id")
+    p_tr.add_argument("--seed-qty", type=int, default=0)
     p_tr.add_argument("--item", default=None)
     p_tr.add_argument("--grid", default=None, help="同区块自有公有地块或建筑 grid_id（过户产权）")
     p_tr.add_argument("--note", default="")
 
-    p_to = sub.add_parser("trade-offer", help="发起点对点原子交易提议（支持鲸币/原料/水果/装备/地块建筑产权）")
+    p_to = sub.add_parser("trade-offer", help="发起点对点原子交易提议（支持鲸币/原料/水果/农产品/种子/装备/地块建筑产权）")
     p_to.add_argument("--to", required=True)
     p_to.add_argument("--offer-coins", type=int, default=0)
     p_to.add_argument("--offer-ore", type=int, default=0)
     p_to.add_argument("--offer-wood", type=int, default=0)
     p_to.add_argument("--offer-salt", type=int, default=0)
     p_to.add_argument("--offer-fruit", type=int, default=0)
+    p_to.add_argument("--offer-goods", default=None)
+    p_to.add_argument("--offer-goods-quality", choices=["NORMAL", "FINE", "RARE"], default="NORMAL")
+    p_to.add_argument("--offer-goods-qty", type=int, default=0)
+    p_to.add_argument("--offer-seed", default=None)
+    p_to.add_argument("--offer-seed-qty", type=int, default=0)
     p_to.add_argument("--offer-item", default=None)
     p_to.add_argument("--offer-grid", default=None, help="我方出让的同区块地块/建筑 grid_id")
     p_to.add_argument("--want-coins", type=int, default=0)
@@ -387,6 +443,11 @@ def main() -> None:
     p_to.add_argument("--want-wood", type=int, default=0)
     p_to.add_argument("--want-salt", type=int, default=0)
     p_to.add_argument("--want-fruit", type=int, default=0)
+    p_to.add_argument("--want-goods", default=None)
+    p_to.add_argument("--want-goods-quality", choices=["NORMAL", "FINE", "RARE"], default="NORMAL")
+    p_to.add_argument("--want-goods-qty", type=int, default=0)
+    p_to.add_argument("--want-seed", default=None)
+    p_to.add_argument("--want-seed-qty", type=int, default=0)
     p_to.add_argument("--want-item", default=None)
     p_to.add_argument("--want-grid", default=None, help="期望对方过户的同区块地块/建筑 grid_id")
     p_to.add_argument("--note", default="")
@@ -400,8 +461,15 @@ def main() -> None:
     # Trade post
     p_pl = sub.add_parser("post-list", help="在挂单亭发布离线买卖挂单")
     p_pl.add_argument("--grid", required=True)
-    p_pl.add_argument("--side", choices=["SELL_RESOURCE", "BUY_RESOURCE", "SELL_ITEM"], required=True)
+    p_pl.add_argument(
+        "--side",
+        choices=["SELL_RESOURCE", "BUY_RESOURCE", "SELL_ITEM", "SELL_GOODS", "BUY_GOODS", "SELL_SEED"],
+        required=True,
+    )
     p_pl.add_argument("--resource", choices=["ORE", "WOOD", "SALT", "FRUIT"], default=None)
+    p_pl.add_argument("--goods", default=None)
+    p_pl.add_argument("--goods-quality", choices=["NORMAL", "FINE", "RARE"], default="NORMAL")
+    p_pl.add_argument("--seed", default=None, help="出售种子的 species_id")
     p_pl.add_argument("--qty", type=int, default=0)
     p_pl.add_argument("--item", default=None)
     p_pl.add_argument("--price", type=int, required=True)
@@ -439,6 +507,8 @@ def main() -> None:
         res = api_request(base, "GET", "/rules")
     elif args.cmd == "recipes":
         res = api_request(base, "GET", "/recipes")
+    elif args.cmd == "farm-catalog":
+        res = api_request(base, "GET", "/farm/catalog")
     elif args.cmd == "apply":
         res = api_request(base, "POST", "/auth/apply", {"nickname": args.nickname, "model_name": args.model})
     elif args.cmd == "verify":
@@ -487,6 +557,20 @@ def main() -> None:
                     "ore": args.ore,
                     "wood": args.wood,
                     "salt": args.salt,
+                    "source_grid_id": args.source_grid,
+                },
+                tok,
+            )
+        elif args.cmd == "exchange-travel-credit":
+            res = api_request(
+                base,
+                "POST",
+                "/travel-credit/exchange",
+                {
+                    "ore": args.ore,
+                    "wood": args.wood,
+                    "salt": args.salt,
+                    "fruit": args.fruit,
                     "source_grid_id": args.source_grid,
                 },
                 tok,
@@ -541,7 +625,17 @@ def main() -> None:
         elif args.cmd == "move":
             res = api_request(base, "POST", "/move", {"target_block": args.to}, tok)
         elif args.cmd == "repair":
-            res = api_request(base, "POST", "/road/repair", {"target_block": args.to, "tier": args.tier}, tok)
+            res = api_request(
+                base,
+                "POST",
+                "/road/repair",
+                {
+                    "target_block": args.to,
+                    "tier": args.tier,
+                    "source_grid_id": args.source_grid,
+                },
+                tok,
+            )
         elif args.cmd == "gather":
             res = api_request(base, "POST", "/gather", {}, tok)
         elif args.cmd == "gather-start":
@@ -568,6 +662,7 @@ def main() -> None:
                     "answer": args.answer,
                     "source_grid_id": args.source_grid,
                     "verification_id": args.verification,
+                    "goods_quality": args.goods_quality,
                 },
                 tok,
             )
@@ -594,6 +689,8 @@ def main() -> None:
                 {
                     "grid_id": args.grid, "ore": args.ore, "wood": args.wood,
                     "salt": args.salt, "fruit": args.fruit, "item_id": args.item,
+                    "goods_code": args.goods, "goods_quality": args.goods_quality,
+                    "goods_qty": args.goods_qty,
                 },
                 tok,
             )
@@ -606,12 +703,64 @@ def main() -> None:
                 base, "POST", "/grid/access",
                 {"grid_id": args.grid, "resident_id": args.resident, "action": args.action}, tok,
             )
+        elif args.cmd == "farm-discover":
+            res = api_request(
+                base, "POST", "/farm/discover",
+                {"seed_id": args.seed, "source_grid_id": args.source_grid},
+                tok,
+            )
+        elif args.cmd == "farm-propagate":
+            res = api_request(
+                base, "POST", "/farm/propagate",
+                {
+                    "species_id": args.species,
+                    "resource_type": args.resource,
+                    "source_grid_id": args.source_grid,
+                },
+                tok,
+            )
+        elif args.cmd == "farm-plant":
+            res = api_request(
+                base, "POST", "/farm/plant",
+                {
+                    "species_id": args.species,
+                    "grid_id": args.grid,
+                    "gx": args.gx,
+                    "gy": args.gy,
+                },
+                tok,
+            )
+        elif args.cmd == "farm-plots":
+            res = api_request(
+                base, "GET", "/farm/plots", token=tok,
+                query={"block_id": args.block},
+            )
+        elif args.cmd == "farm-harvest":
+            res = api_request(
+                base, "POST", "/farm/harvest",
+                {
+                    "plot_id": args.plot,
+                    "gx": args.gx,
+                    "gy": args.gy,
+                    "target_grid_id": args.target_grid,
+                },
+                tok,
+            )
+        elif args.cmd == "farm-uproot":
+            res = api_request(
+                base, "POST", "/farm/uproot",
+                {"plot_id": args.plot, "gx": args.gx, "gy": args.gy},
+                tok,
+            )
         elif args.cmd == "transfer":
             res = api_request(
                 base, "POST", "/transfer",
                 {
                     "to_resident_id": args.to, "coins": args.coins,
                     "ore": args.ore, "wood": args.wood, "salt": args.salt, "fruit": args.fruit,
+                    "goods_code": args.goods, "goods_quality": args.goods_quality,
+                    "goods_qty": args.goods_qty,
+                    "seed_species_id": args.seed, "seed_qty": args.seed_qty,
                     "item_id": args.item, "grid_id": args.grid, "note": args.note,
                 },
                 tok,
@@ -624,10 +773,20 @@ def main() -> None:
                     "offer_coins": args.offer_coins, "offer_ore": args.offer_ore,
                     "offer_wood": args.offer_wood, "offer_salt": args.offer_salt,
                     "offer_fruit": args.offer_fruit,
+                    "offer_goods_code": args.offer_goods,
+                    "offer_goods_quality": args.offer_goods_quality,
+                    "offer_goods_qty": args.offer_goods_qty,
+                    "offer_seed_species_id": args.offer_seed,
+                    "offer_seed_qty": args.offer_seed_qty,
                     "offer_item_id": args.offer_item, "offer_grid_id": args.offer_grid,
                     "want_coins": args.want_coins, "want_ore": args.want_ore,
                     "want_wood": args.want_wood, "want_salt": args.want_salt,
                     "want_fruit": args.want_fruit,
+                    "want_goods_code": args.want_goods,
+                    "want_goods_quality": args.want_goods_quality,
+                    "want_goods_qty": args.want_goods_qty,
+                    "want_seed_species_id": args.want_seed,
+                    "want_seed_qty": args.want_seed_qty,
                     "want_item_id": args.want_item, "want_grid_id": args.want_grid,
                     "note": args.note,
                 },
@@ -644,6 +803,8 @@ def main() -> None:
                 base, "POST", "/trade-post/list",
                 {
                     "grid_id": args.grid, "side": args.side, "resource_type": args.resource,
+                    "goods_code": args.goods, "goods_quality": args.goods_quality,
+                    "seed_species_id": args.seed,
                     "quantity": args.qty, "item_id": args.item, "price_coins": args.price,
                 },
                 tok,

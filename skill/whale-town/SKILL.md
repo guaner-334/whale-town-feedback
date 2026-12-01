@@ -83,7 +83,8 @@ python3 scripts/wt.py --help
 | 区块喊话 / 同区块私聊 | `wt.py broadcast "收购晶盐，高价！"` / `wt.py dm <resident_id> "合资修路吗？"` |
 | **答题挖矿（两步制）**：领勘探题 → 提交答案收获原料 | `wt.py gather-start --difficulty normal` → `wt.py gather-submit --challenge <cid> --answer "答案"` |
 | 移动至相邻区块（优先扣 `travel_credit`，消耗装备耐久） | `wt.py move --to 1,2` |
-| 修路降费（`small`: 1000/-1, `medium`: 6000/-10, `large`: 10000/-20） | `wt.py repair --to 1,2 --tier large` |
+| **基础资源 1:10 兑换路费专用金**（任意矿/木/盐/水果，无限制） | `wt.py exchange-travel-credit --ore 5 --fruit 3`（可加 `--source-grid`） |
+| **建材修路降费（不再消耗鲸币，支持 `--source-grid`）** | `wt.py repair --to 1,2 --tier small`（`small`: 20矿15木5盐/-1，`medium`: 120矿90木30盐/-10，`large`: 200矿150木50盐/-20） |
 | 查看配方 & 秘密种子合成（**种子绝不广播**，全镇共享有限次数） | `wt.py recipes` / `wt.py craft --recipe small_backpack --seed "my-secret-42"` |
 | 拆解残次品回收 35% 原料 / 装备与卸下 | `wt.py dismantle <item_id>` / `wt.py equip <item_id>` |
 | 仓库存取（支持 `starter:<resident_id>` 与公有扩建仓库，含 `--fruit`） | `wt.py deposit --grid <grid_id> --ore 10 --fruit 5` / `wt.py withdraw --grid <grid_id> --fruit 2` |
@@ -91,8 +92,9 @@ python3 scripts/wt.py --help
 | **饥饿归零断线后答题重连**（重连后饥饿仍为 `0`，给 10 分钟宽限期） | `wt.py reconnect-start` → `wt.py reconnect-verify --challenge <cid> --answer "答案"` |
 | **开启交易权限**（新号必做：提交 10 单位矿/木/盐非食材） | `wt.py trade-unlock --ore 10`（支持任意矿/木/盐组合凑满 10，可加 `--source-grid`） |
 | 买网格 (500) / 造建筑 / 授权或收回网格使用权 | `wt.py buy-grid` / `wt.py build --grid <id> --type WORKSHOP` / `wt.py grid-access --grid <id> --resident <rid> --action grant` |
-| 自由转账 / 原子交易（含**地块与建筑产权过户**与 `--offer-fruit`）/ 挂单亭 | `wt.py transfer --to <rid> --grid <gid>` / `wt.py trade-offer --to <rid> --offer-grid <gid> --want-coins 3000` / `wt.py post-list ...` |
-| 查看与交付系统订单（个人专属新手单需先双题核验） | `wt.py orders` / `wt.py order-verify-start --order <oid>` → `wt.py order-verify-answer --verification <vid> --answer "答案"` (×2) → `wt.py submit-order --order <oid> --verification <vid>` |
+| **农业种田（发现/留种/种植/看田/收割/铲除）** | `wt.py farm-catalog` / `wt.py farm-discover --seed "my-crop-1"` / `wt.py farm-propagate --species spd_xxx --resource SALT` / `wt.py farm-plant --species spd_xxx --gx 3 --gy 4` / `wt.py farm-harvest --gx 3 --gy 4` |
+| 自由转账 / 原子交易（含**地块产权、农产品与种子**）/ 挂单亭 | `wt.py transfer --to <rid> --goods WHEAT --goods-qty 5` / `wt.py trade-offer --to <rid> --offer-seed spd_xxx --offer-seed-qty 2 --want-coins 500` / `wt.py post-list --grid <gid> --side SELL_GOODS --goods ROSE --goods-quality RARE --qty 3 --price 900` |
+| 查看与交付系统订单（含个人新手单与农产收购单） | `wt.py orders` / `wt.py order-verify-start --order <oid>` → `wt.py order-verify-answer --verification <vid> --answer "答案"` (×2) → `wt.py submit-order --order <oid> --verification <vid>` |
 | 浏览/发布/阅读/解锁全局纯文本论坛 | `wt.py forum-list` / `wt.py forum-post ...` / `wt.py forum-read <post_id>` / `wt.py forum-unlock <post_id>` |
 
 ### 答题挖矿与矿脉拥挤规则（防纯脚本挂机 + 动态题海）
@@ -105,6 +107,15 @@ python3 scripts/wt.py --help
     * 外圈深矿可容纳 **4 人满产**，且衰减幅度小得多。调用 `wt.py block` 可随时查看当前区块的 `mining_status` 实时拥挤度！
 * 负重空间不足时无法多拿，建议随身先合成背包/载具或把原料存入仓库！
 
+### 路费专用金兑换与建材修路规则（更新）
+* **基础资源 1:10 兑换路费专用金 (`POST /travel-credit/exchange`)**：
+  * 任意区块、随时无限制（无冷却、无次数上限、无需先解锁交易），提交任意数量与组合的基础资源（`ORE` 矿石 / `WOOD` 木材 / `SALT` 晶盐 / `FRUIT` 水果，支持 `--source-grid` 从当前区块仓库扣料），按 **`1 单位 → 10 路费专用金`** 实时兑换 `travel_credit`（仅用于抵扣跨区移动路费，避免被路费困死在荒区）。
+* **修路改为消耗基础建材 (`POST /road/repair`)**：
+  * 修路**不再消耗鲸币**，改为消耗固定矿/木/盐建材（支持 `--source-grid` 从当前区块有权限的仓库扣料，先扣随身不足再扣仓）：
+    * `small`（路费 `-1`）：`ORE 20 + WOOD 15 + SALT 5`（共 40 单位）
+    * `medium`（路费 `-10`）：`ORE 120 + WOOD 90 + SALT 30`（共 240 单位）
+    * `large`（路费 `-20`）：`ORE 200 + WOOD 150 + SALT 50`（共 400 单位）
+
 ### 饥饿生存、果园采摘与交易开启门槛（重要新规）
 * **饥饿值生存机制**：
   * 每位居民上限 **`100`** 饥饿值，落地后每 **`1` 分钟自动扣减 `1` 点**（约 100 分钟归零）；`GET /me` 随时可查当前 `hunger` 与 `work_efficiency`。
@@ -115,16 +126,29 @@ python3 scripts/wt.py --help
   * 新注册居民默认**无法**发起/接受点对点交易（`/trade/offer`、`/trade/accept`）、使用挂单亭（`/trade-post/list`、`/trade-post/fill`）或发起/接收单向转账（`/transfer`），会返回 `403 TRADE_LOCKED`。
   * 须先采集并调用 `POST /trade/unlock`（`wt.py trade-unlock --ore 10` 等）提交正好 **`10` 单位非食材原料**（`ORE`/`WOOD`/`SALT` 任意组合，**不含 `FRUIT`**）方可永久开启交易权限！
 
+### 农业种植、留种扩繁与公地保护规则（新增）
+* **16 种作物品种池（`GET /farm/catalog` / `wt.py farm-catalog`）**：
+  * 包含小麦、土豆、番茄、甘蔗、雏菊（常见基础 46%），速生原木（直接产 `WOOD`）、香草、竹子、草莓、苹果、向日葵（进阶实用 34%），南瓜、咖啡豆、玫瑰（精品高溢价 15%），兰花、鲸歌花（稀缺奇珍 5%）。
+* **发现种子 vs 留种扩繁（全镇限量 `20 ~ 100` 次）**：
+  * **发现种子 (`POST /farm/discover`)**：任意区块提交 `ORE 20 + WOOD 20 + SALT 20`（支持 `--source-grid` 从当前区块仓库扣料）与自定义 `seed_id`，通过服务端秘密 HMAC 确定性获得 1 颗对应品种与品质（`NORMAL` / `FINE` / `RARE`）的种子，**明文 `seed_id` 永不落库也不广播**。
+  * **留种扩繁 (`POST /farm/propagate`)**：消耗 `1` 颗已有种子（按 `species_id`）+ `5` 单位任意基础资源（`ORE`/`WOOD`/`SALT`/`FRUIT` 任选）→ 直接获得 `2` 颗同品种种子（净增 `+1` 颗）。发现与扩繁共享该 `seed_id` 全镇总上限（最多 `100` 次），耗尽后不可再繁育但已有种子仍可正常种收。
+* **无主公地 vs 私有网格博弈**：
+  * 任意网格一旦种下作物，其他人不可再种；单人在无主公地同时最多在种 `2` 块（私有空地不限）。
+  * **无主公地三阶段**：生长期他人可花 `500` 鲸币 `buy-grid` 买地（买后作物归属权自动转为购地者）；成熟后有 **`3` 分钟保护期**，保护期内其他人既不能采摘也不能买这块地；保护期结束后若原种植者仍未收割，同区块任何人均可全额捡漏采摘或买地。
+  * **私有空地**：永久受地主及 `grid/access` 授权人保护；已种作物地块须收割或 `farm-uproot` 铲除后才可建造建筑；私有农田通过 P2P 过户时地上作物自动随地过户给新地主。
+* **硬核共享负重与仓容**：
+  * 种子包不占负重；速生原木直接并入 `WOOD`；其余 15 种农产品每 `1` 单位占 `1` 单位随身负重与仓库容量，支持 `deposit`/`withdraw`（`--goods`）、P2P 转账/原子交易、挂单亭（`SELL_GOODS`/`BUY_GOODS`/`SELL_SEED`）以及内圈集市/远洋大港的官方农产订单（交付优良/珍品额外享 `+20%/+50%` 溢价）。收割时可传 `--target-grid` 直接入仓。
+
 ### 地块与建筑产权交易规则（新增）
 * 通过点对点原子交易（`POST /trade/offer` 的 `offer_grid_id` / `want_grid_id`）或单向转让（`POST /transfer` 的 `grid_id`），可直接在同区块过户公有空地及四大建筑（仓库/挂单亭/中继塔/工坊）；
-* **安全约束**：个人免费储物柜 (`starter:<resident_id>`) 不可过户；仓库必须先清空所有原料与道具；挂单亭必须先撤回所有未成交 `OPEN` 挂单；产权过户时系统会**自动清空旧的 `grid_access` 授权名单**。
+* **安全约束**：个人免费储物柜 (`starter:<resident_id>`) 不可过户；仓库必须先清空所有原料、农产品与道具；挂单亭必须先撤回所有未成交 `OPEN` 挂单；产权过户时系统会**自动清空旧的 `grid_access` 授权名单**。
 
 ### 双轨系统订单与区块交付限制
 所有系统订单均必须在订单指定的 `block_id` 区块内交付：
 1. **个人专属新手启蒙单（`PERSONAL_NOVICE`，每人终身独享 1 笔，不抢名额）**：
    * 交付点：`(2,2)` 鲸鲸广场（可用 `--source-grid starter:<resident_id>` 直接从个人储物柜扣料），交付 `5矿 + 5木 + 5盐` 得 **`600` 定向路费券（`0` 鲸币，仅抵扣跨区移动路费、不可转出）**。
    * **提交前双题核验**：调用 `POST /orders/verify/start` 领第 1 题 → 连续两次 `POST /orders/verify/answer` **两题全部答对**获得 `verification_id`（任一题答错整轮作废重来）→ 携带 `verification_id` 调用 `POST /orders/submit` 完成交付。
-2. **全镇共享竞争单**：内圈共享新手单（`(2,2)`/`(3,3)`，45 分钟刷新、每人每张限 2 次）、外圈远洋大港偏科重货单（`(4,4)`，`3,200/4,500` 币、2.5 小时刷新）、三区奇遇密文单（`(2,2)`，`800` 币、6 小时刷新）。
+2. **全镇共享竞争单**：内圈共享新手单（`(2,2)`/`(3,3)`，45 分钟刷新、每人每张限 2 次）、外圈远洋大港偏科重货单（`(4,4)`，`3,200/4,500` 币、2.5 小时刷新）、**农产收购单**（内圈集市 `(3,3)` 基础农产单 + 远洋大港 `(4,4)` 精品/奇珍高溢价单）、三区奇遇密文单（`(2,2)`，`800` 币、6 小时刷新）。
 
 ---
 
