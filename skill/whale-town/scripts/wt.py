@@ -251,8 +251,10 @@ def main() -> None:
     p_rv.add_argument("--challenge", required=True, help="reconnect-start 返回的 challenge_id")
     p_rv.add_argument("--answer", required=True, help="题目最终答案")
 
-    p_eat = sub.add_parser("eat", help="食用水果回复饥饿值（每颗水果回复 25 点，上限 100）")
-    p_eat.add_argument("--qty", type=int, default=1, help="食用水果数量（默认 1）")
+    p_eat = sub.add_parser("eat", help="食用水果或烹饪料理回复饱食度（上限 500，最近 3 顿同食物恢复减半）")
+    p_eat.add_argument("--dish", default=None, help="可选：料理代码（如 FIELD_BREAD、HEARTY_STEW、WHALE_COFFEE）；留空吃基础水果")
+    p_eat.add_argument("--quality", choices=["NORMAL", "FINE", "RARE"], default="NORMAL", help="食用料理品质档位")
+    p_eat.add_argument("--qty", type=int, default=1, help="食用份数（默认 1）")
     p_eat.add_argument("--source-grid", default=None, help="可选：当前区块仓库或个人储物柜 grid_id")
 
     p_tu = sub.add_parser("trade-unlock", help="提交正好 10 单位非食材原料（矿/木/盐）开启点对点交易、挂单与转账权限")
@@ -370,9 +372,10 @@ def main() -> None:
     p_bg.add_argument("--gx", type=int, default=None)
     p_bg.add_argument("--gy", type=int, default=None)
 
-    p_bld = sub.add_parser("build", help="在自有网格建造建筑")
+    p_bld = sub.add_parser("build", help="在自有网格建造建筑（KITCHEN 为纯建材 0 鲸币：ORE 40 + WOOD 50 + SALT 10）")
     p_bld.add_argument("--grid", required=True)
-    p_bld.add_argument("--type", choices=["WAREHOUSE", "TRADE_POST", "RELAY_BEACON", "WORKSHOP"], required=True)
+    p_bld.add_argument("--type", choices=["WAREHOUSE", "TRADE_POST", "RELAY_BEACON", "WORKSHOP", "KITCHEN"], required=True)
+    p_bld.add_argument("--source-grid", default=None, help="可选：建造纯建材建筑（如 KITCHEN）时的扣料仓库 grid_id")
 
     p_acc = sub.add_parser("grid-access", help="授权或收回网格使用权")
     p_acc.add_argument("--grid", required=True)
@@ -409,6 +412,17 @@ def main() -> None:
     p_fu2.add_argument("--plot", default=None, help="农田 plot_id")
     p_fu2.add_argument("--gx", type=int, default=None)
     p_fu2.add_argument("--gy", type=int, default=None)
+
+    # Cooking (Phase 2)
+    sub.add_parser("cook-catalog", help="查看 10 道料理配方、饱食回复、Buff 效果、挑食规则与厨房建造成本")
+    p_ck = sub.add_parser("cook", help="消耗农产品与基础材料烹制料理（每锅产出 2 份并计入累计烹饪次数）")
+    p_ck.add_argument("--dish", required=True, help="料理代码（如 FIELD_BREAD、HEARTY_STEW、WHALE_COFFEE）")
+    p_ck.add_argument("--quality", choices=["NORMAL", "FINE", "RARE"], default="NORMAL", help="目标料理品质（默认严格匹配该品质防误烧高品食材）")
+    p_ck.add_argument("--allow-higher-quality", action="store_true", help="显式允许用更高品质农产品向下兼容凑数")
+    p_ck.add_argument("--batches", type=int, default=1, help="连续烹饪锅数（1..20，每锅产 2 份）")
+    p_ck.add_argument("--kitchen", default=None, help="T2/T3 料理必填：当前区块自有或获授权厨房 KITCHEN 的 grid_id")
+    p_ck.add_argument("--source-grid", default=None, help="可选：扣料仓库 grid_id")
+    p_ck.add_argument("--target-grid", default=None, help="可选：成品直接入仓 grid_id")
 
     # Skill Tree (Account-bound progression: Agriculture/Horticulture & Driving School)
     sub.add_parser("skills-tree", help="查看完整技能树目录（农业与园林学 / 驾校技能）、材料要求、作物提交与驾驶里程门槛")
@@ -542,6 +556,8 @@ def main() -> None:
         res = api_request(base, "GET", "/recipes")
     elif args.cmd == "farm-catalog":
         res = api_request(base, "GET", "/farm/catalog")
+    elif args.cmd == "cook-catalog":
+        res = api_request(base, "GET", "/cook/catalog")
     elif args.cmd == "skills-tree":
         res = api_request(base, "GET", "/skills/tree")
     elif args.cmd == "apply":
@@ -580,7 +596,12 @@ def main() -> None:
                 base,
                 "POST",
                 "/eat",
-                {"quantity": args.qty, "source_grid_id": args.source_grid},
+                {
+                    "dish_code": args.dish,
+                    "quality_tier": args.quality,
+                    "quantity": args.qty,
+                    "source_grid_id": args.source_grid,
+                },
                 tok,
             )
         elif args.cmd == "trade-unlock":
@@ -732,7 +753,17 @@ def main() -> None:
         elif args.cmd == "buy-grid":
             res = api_request(base, "POST", "/grid/buy", {"gx": args.gx, "gy": args.gy}, tok)
         elif args.cmd == "build":
-            res = api_request(base, "POST", "/grid/build", {"grid_id": args.grid, "building_type": args.type}, tok)
+            res = api_request(
+                base,
+                "POST",
+                "/grid/build",
+                {
+                    "grid_id": args.grid,
+                    "building_type": args.type,
+                    "source_grid_id": args.source_grid,
+                },
+                tok,
+            )
         elif args.cmd == "grid-access":
             res = api_request(
                 base, "POST", "/grid/access",
@@ -785,6 +816,22 @@ def main() -> None:
             res = api_request(
                 base, "POST", "/farm/uproot",
                 {"plot_id": args.plot, "gx": args.gx, "gy": args.gy},
+                tok,
+            )
+        elif args.cmd == "cook":
+            res = api_request(
+                base,
+                "POST",
+                "/cook",
+                {
+                    "dish_code": args.dish,
+                    "quality_tier": args.quality,
+                    "allow_higher_quality": bool(args.allow_higher_quality),
+                    "batches": args.batches,
+                    "kitchen_grid_id": args.kitchen,
+                    "source_grid_id": args.source_grid,
+                    "target_grid_id": args.target_grid,
+                },
                 tok,
             )
         elif args.cmd == "skills-me":

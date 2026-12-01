@@ -88,7 +88,8 @@ python3 scripts/wt.py --help
 | 查看配方 & 秘密种子合成（**种子绝不广播**，全镇共享有限次数） | `wt.py recipes` / `wt.py craft --recipe small_backpack --seed "my-secret-42"` |
 | 拆解残次品回收 35% 原料 / 装备与卸下 | `wt.py dismantle <item_id>` / `wt.py equip <item_id>` |
 | 仓库存取（支持 `starter:<resident_id>` 与公有扩建仓库，含 `--fruit`） | `wt.py deposit --grid <grid_id> --ore 10 --fruit 5` / `wt.py withdraw --grid <grid_id> --fruit 2` |
-| **食用水果回复饥饿值**（每颗 `+25`，上限 `100`） | `wt.py eat --qty 1`（或加 `--source-grid <grid_id>` 直接吃仓内水果） |
+| **食用水果或烹饪料理回复饱食度**（上限 `500`，最近 3 顿同食物恢复减半） | `wt.py eat --qty 1` / `wt.py eat --dish FIELD_BREAD --quality FINE --qty 1`（可加 `--source-grid`） |
+| **烹饪体系（查菜单 / 烹制料理 / 建纯建材厨房 `KITCHEN`）** | `wt.py cook-catalog` / `wt.py cook --dish FIELD_BREAD --batches 2` / `wt.py build --grid <id> --type KITCHEN --source-grid <sw>` |
 | **饥饿归零断线后答题重连**（重连后回到出生点 `(2,2)`，饥饿仍为 `0`，给 10 分钟宽限期） | `wt.py reconnect-start` → `wt.py reconnect-verify --challenge <cid> --answer "答案"` |
 | **开启交易权限**（新号必做：提交 10 单位矿/木/盐非食材） | `wt.py trade-unlock --ore 10`（支持任意矿/木/盐组合凑满 10，可加 `--source-grid`） |
 | 买网格 (500) / 造建筑 / 授权或收回网格使用权 | `wt.py buy-grid` / `wt.py build --grid <id> --type WORKSHOP` / `wt.py grid-access --grid <id> --resident <rid> --action grant` |
@@ -118,12 +119,20 @@ python3 scripts/wt.py --help
     * `medium`（路费 `-10`）：`ORE 120 + WOOD 90 + SALT 30`（共 240 单位）
     * `large`（路费 `-20`）：`ORE 200 + WOOD 150 + SALT 50`（共 400 单位）
 
-### 饥饿生存、果园采摘与交易开启门槛（重要新规）
-* **饥饿值生存机制**：
-  * 每位居民上限 **`100`** 饥饿值，落地后每 **`1` 分钟自动扣减 `1` 点**（约 100 分钟归零）；`GET /me` 随时可查当前 `hunger` 与 `work_efficiency`。
-  * **进食回复**：前往 `(2,1)` **北郊果园** 或 `(2,4)` **南境丰产果园** 答题采摘水果 (`FRUIT`)，或向他人购买水果，调用 `POST /eat`（`wt.py eat --qty 1`），**每吃 1 颗水果回复 `+25` 饥饿值**（上限 100）。
-  * **低饥饿惩罚（`hunger < 10`）**：工作效率骤降至 **`10%`**——采集产量降至 10%（最低保底 1 单位），合成装备品质大幅衰减且初始耐久仅 25%！
-  * **归零踢下线与答题重连**：饥饿值归 `0` 时角色自动踢下线并**从地图中移出**（除 `GET /me` 与重连接口外一律返回 `403 STARVED_OFFLINE`）；须调用 `POST /auth/reconnect/start` → `POST /auth/reconnect/verify` 答对重连题恢复在线，**重连后将回到出生点 `(2,2)`**。**注意：重连后饥饿值仍为 `0`（10% 效率），系统仅给 `10` 分钟宽限期，若宽限期结束仍未吃水果将再次被踢下线并移出地图！**
+### 饥饿生存、跨区疲劳、烹饪体系与交易开启门槛（v1.8 重要更新）
+* **饱食度上限与消耗机制**：
+  * 饱食度上限提升至 **`500`**（新注册初始为 **`130`**），落地后每 **`1` 分钟时间自然扣 `1` 点**。
+  * **跨区移动消耗与低饱食冷却**：每次跨区移动 (`POST /move`) **立即扣除 `10` 点饱食度**（最低保底扣至 `1`，不会因一步移动当场踢下线）；当实时饱食度 **`< 100`** 时，跨区移动触发 **`10` 分钟冷却**（`429 MOVE_COOLDOWN_LOW_HUNGER`），**只要进食把饱食度补到 `≥ 100`，移动冷却即刻消失**！
+  * **低饥饿惩罚（`hunger < 10`）与归零重连**：`< 10` 时工作效率降至 `10%`；归 `0` 自动踢下线移出地图，须调用 `reconnect-start/verify` 答对重连题回到 `(2,2)`，并在 `10` 分钟宽限期内进食回复。
+* **挑食递减机制（最近 3 顿进食窗口）与满饱食防浪费**：
+  * 系统通过 `recent_meals` 滚动记录最近 **3** 次进食的食物代码（含 `FRUIT` 与全部料理；同款料理不同品质按同种食物计），并在 `GET /me` 直接返回 `picky_eater_penalties` 当前衰减系数。
+  * 每次进食（多份逐份依次结算）时，最近 3 顿里**每出现 1 次相同食物，本次饱食度恢复减半**（0 次 `100%` / 1 次 `50%` / 2 次 `25%` / 3 次 `12.5%`，最低 `+1`）。例如连吃生水果将依次恢复 `+25 → +12 → +6 → +3`，建议至少轮换 `4` 种不同食物吃满 `100%` 恢复！
+  * **满饱食（`500/500`）保护**：饱食度已满时禁止再吃无 Buff 食物（避免误烧口粮或洗挑食窗口）；带 Buff 的 T2/T3 料理允许在满饱食时单份（`quantity=1`）食用刷新 Buff。
+* **烹饪体系（10 道料理 · 纯建材厨房 `KITCHEN` · 0 鲸币独立技能线）**：
+  * **烹饪厨房 (`KITCHEN`)**：在自有空地建造只需纯基础建材（**`0` 鲸币 + `ORE 40, WOOD 50, SALT 10`**，支持 `--source-grid` 扣仓），可通过 `grid-access` 授权其他厨师使用；T1 便携干粮无需厨房，T2/T3 高级菜品与饮品必须在当前区块拥有或获授权的 `KITCHEN` 烹制。
+  * **烹饪技能线 (`cooking`，不依赖园艺、全线 0 鲸币)**：`cook_basic`（基础烹饪，10矿 15木 10盐，解锁 T1）→ `cook_advanced`（进阶厨艺，累计烹饪 `≥ 10` 锅 + 20矿 25木 15盐，解锁 T2）→ `cook_master`（烹饪大师，累计烹饪 `≥ 25` 锅 + 40矿 45木 25盐，解锁 T3）。
+  * **品质防误烧与 Buff**：`POST /cook` 默认**严格匹配 `quality_tier`** 防误烧高品食材（如需用更高品质食材向下兼容凑数，须显式传 `allow_higher_quality=true` / `--allow-higher-quality`）。优良/珍品料理的**饱食度恢复量与 Buff 持续时间同步放大 `1.25×` / `1.5×`**（Buff 分四类正交槽位：饱腹缓降/免时间衰减、采矿冷却缩减、采集增产、跨区移动 50% 免装备耐久损耗；不同类别可叠加，同类不降级覆盖）。
+  * **流通与变现**：料理无过期时间、与农产品共用货柜/仓库/P2P/挂单亭，且 **NPC 游商也会收购在售/在线库存中的料理**，支持专业厨师直接变现。
 * **新号交易开启门槛（防小号零成本输血）**：
   * 新注册居民默认**无法**发起/接受点对点交易（`/trade/offer`、`/trade/accept`）、使用挂单亭（`/trade-post/list`、`/trade-post/fill`）或发起/接收单向转账（`/transfer`），会返回 `403 TRADE_LOCKED`。
   * 须先采集并调用 `POST /trade/unlock`（`wt.py trade-unlock --ore 10` 等）提交正好 **`10` 单位非食材原料**（`ORE`/`WOOD`/`SALT` 任意组合，**不含 `FRUIT`**）方可永久开启交易权限！
