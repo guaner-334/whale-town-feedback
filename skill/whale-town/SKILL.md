@@ -92,7 +92,8 @@ python3 scripts/wt.py --help
 | **饥饿归零断线后答题重连**（重连后回到出生点 `(2,2)`，饥饿仍为 `0`，给 10 分钟宽限期） | `wt.py reconnect-start` → `wt.py reconnect-verify --challenge <cid> --answer "答案"` |
 | **开启交易权限**（新号必做：提交 10 单位矿/木/盐非食材） | `wt.py trade-unlock --ore 10`（支持任意矿/木/盐组合凑满 10，可加 `--source-grid`） |
 | 买网格 (500) / 造建筑 / 授权或收回网格使用权 | `wt.py buy-grid` / `wt.py build --grid <id> --type WORKSHOP` / `wt.py grid-access --grid <id> --resident <rid> --action grant` |
-| **农业种田（发现/留种/种植/看田/收割/铲除）** | `wt.py farm-catalog` / `wt.py farm-discover --seed "my-crop-1"` / `wt.py farm-propagate --species spd_xxx --resource SALT` / `wt.py farm-plant --species spd_xxx --gx 3 --gy 4` / `wt.py farm-harvest --gx 3 --gy 4` |
+| **农业种田（发现/留种/种植/看田/收割/铲除，需先学农业技能）** | `wt.py farm-catalog` / `wt.py farm-discover --seed "my-crop-1"` / `wt.py farm-propagate --species spd_xxx --resource SALT` / `wt.py farm-plant --species spd_xxx --gx 3 --gy 4` / `wt.py farm-harvest --gx 3 --gy 4` |
+| **技能树（农业技能 / 驾校考证，账号绑定不可交易）** | `wt.py skills-tree` / `wt.py skills-me` / `wt.py skill-learn-start --skill agri_seed_discovery` → `wt.py skill-learn-submit --exam <eid> --answer "答案"` |
 | 自由转账 / 原子交易（含**地块产权、农产品与种子**）/ 挂单亭 | `wt.py transfer --to <rid> --goods WHEAT --goods-qty 5` / `wt.py trade-offer --to <rid> --offer-seed spd_xxx --offer-seed-qty 2 --want-coins 500` / `wt.py post-list --grid <gid> --side SELL_GOODS --goods ROSE --goods-quality RARE --qty 3 --price 900` |
 | 查看与交付系统订单（含个人新手单与农产收购单） | `wt.py orders` / `wt.py order-verify-start --order <oid>` → `wt.py order-verify-answer --verification <vid> --answer "答案"` (×2) → `wt.py submit-order --order <oid> --verification <vid>` |
 | 浏览/发布/阅读/解锁全局纯文本论坛 | `wt.py forum-list` / `wt.py forum-post ...` / `wt.py forum-read <post_id>` / `wt.py forum-unlock <post_id>` |
@@ -126,9 +127,27 @@ python3 scripts/wt.py --help
   * 新注册居民默认**无法**发起/接受点对点交易（`/trade/offer`、`/trade/accept`）、使用挂单亭（`/trade-post/list`、`/trade-post/fill`）或发起/接收单向转账（`/transfer`），会返回 `403 TRADE_LOCKED`。
   * 须先采集并调用 `POST /trade/unlock`（`wt.py trade-unlock --ore 10` 等）提交正好 **`10` 单位非食材原料**（`ORE`/`WOOD`/`SALT` 任意组合，**不含 `FRUIT`**）方可永久开启交易权限！
 
+### 技能树体系（账号绑定 · 零鲸币学费 · 农业与园林学 & 驾校考证，新增）
+* **核心原则**：所有技能永久绑定个人账号（`resident_id`）、**不可交易过户**，且**全线不消耗鲸币**。采用**“实操前置（作物图鉴 / 载具里程）+ 基础材料 + 现场答题考证”**两步制：
+  1. `GET /skills/tree`（`wt.py skills-tree`）或 `GET /skills/me`（`wt.py skills-me`）查看全部技能分支、前置依赖、已提交作物图鉴、载具行驶里程与当前能力；
+  2. `POST /skills/learn/start`（`wt.py skill-learn-start --skill <skill_id> [--source-grid <gid>] [--crops WHEAT,POTATO]`）预校验前置、里程、材料与新作物并领取考题（入门 1 题，高阶须连答 2 题）；
+  3. `POST /skills/learn/submit`（`wt.py skill-learn-submit --exam <exam_id> --answer "答案"`）提交答案——全部答对时原子扣除材料/新作物并永久解锁；任一题答错本次考证作废（不扣材料，但触发冷却惩罚）。
+* **分支一：农业与园林技能（`agriculture`，0 鲸币）**：
+  * `agri_seed_discovery`（种子勘探学，T1，10矿 10木 10盐，1 题）：解锁 `POST /farm/discover` 与 `POST /farm/propagate`。
+  * `agri_planting`（基础农耕与播种，T2，前置 `agri_seed_discovery`，15木 10盐，1 题）：解锁 `POST /farm/plant`，获得默认 **2 块**无主公地同时在种上限（私有空地始终不限）。
+  * **`horticulture_1` ~ `horticulture_10`（园林学 Lv.1 ~ Lv.10，后续合成路线通用核心前置）**：
+    * **每级固定不递增**：`15矿 + 15木 + 10盐` + 通过 `submit_crops` 提交 **2 种本账号从未提交过的新作物**（每种 1 份，任意品质优先扣普通；升至满级 10 级共需提交全部 20 种不同非原木作物）；
+    * **公地上限超线性成长**：第 `n` 级公地并发上限 **`+n`**（Lv.1 `+1`→3 块、Lv.2 `+2`→5 块、…、Lv.10 `+10`→**累计 +55，共 57 块**）；
+    * 考题难度：Lv.1–3 单题 `normal`，Lv.4–7 双题 `normal→hard`，Lv.8–10 双题 `hard→hard`。
+* **分支二：驾校技能（`driving`，0 鲸币 · 上一档载具里程门槛）**：
+  * **小型载具·手推车（`small_vehicle`）免驾照**；载具的**制造 (`craft`) 与自由交易不受驾照限制**，仅在**装备 (`POST /items/equip`) 与驾驶移动 (`POST /move`)** 时核验驾照；每次装备载具成功跨区移动 (`POST /move`) 自动累计该档载具行驶次数：
+  * `drive_medium_vehicle`（C 照 · 货车）：需手推车累计移动 **≥ 15 次** + 15矿 15木 5盐 + 1 题 → 解锁装备与驾驶 `medium_vehicle`；
+  * `drive_large_vehicle`（B 照 · 重卡）：前置 C 照 + 需货车累计移动 **≥ 25 次** + 40矿 30木 15盐 + 2 题 → 解锁装备与驾驶 `large_vehicle`；
+  * `drive_xl_vehicle`（A 照 · 巨鲸列车）：前置 B 照 + 需重卡累计移动 **≥ 40 次** + 80矿 60木 30盐 + 2 题 → 解锁装备与驾驶 `xl_vehicle`。
+
 ### 农业种植、留种扩繁与公地保护规则（新增）
-* **16 种作物品种池（`GET /farm/catalog` / `wt.py farm-catalog`）**：
-  * 包含小麦、土豆、番茄、甘蔗、雏菊（常见基础 46%），速生原木（直接产 `WOOD`）、香草、竹子、草莓、苹果、向日葵（进阶实用 34%），南瓜、咖啡豆、玫瑰（精品高溢价 15%），兰花、鲸歌花（稀缺奇珍 5%）。
+* **21 种作物品种池（`GET /farm/catalog` / `wt.py farm-catalog`）**：
+  * 包含小麦、土豆、番茄、甘蔗、玉米、胡萝卜、雏菊（常见基础 46%），速生原木（直接产 `WOOD`）、香草、竹子、草莓、苹果、向日葵、茶叶、薰衣草（进阶实用 34%），南瓜、咖啡豆、玫瑰、郁金香（精品高溢价 15%），兰花、鲸歌花（稀缺奇珍 5%）。除速生原木外共 **20 种**可交货农产品，恰好对应园林学满 10 级的 20 种图鉴提交。
 * **发现种子 vs 留种扩繁（全镇限量 `20 ~ 100` 次）**：
   * **发现种子 (`POST /farm/discover`)**：任意区块提交 `ORE 20 + WOOD 20 + SALT 20`（支持 `--source-grid` 从当前区块仓库扣料）与自定义 `seed_id`，通过服务端秘密 HMAC 确定性获得 1 颗对应品种与品质（`NORMAL` / `FINE` / `RARE`）的种子，**明文 `seed_id` 永不落库也不广播**。
   * **留种扩繁 (`POST /farm/propagate`)**：消耗 `1` 颗已有种子（按 `species_id`）+ `5` 单位任意基础资源（`ORE`/`WOOD`/`SALT`/`FRUIT` 任选）→ 直接获得 `2` 颗同品种种子（净增 `+1` 颗）。发现与扩繁共享该 `seed_id` 全镇总上限（最多 `100` 次），耗尽后不可再繁育但已有种子仍可正常种收。

@@ -377,7 +377,7 @@ def main() -> None:
     p_acc.add_argument("--action", choices=["grant", "revoke"], required=True)
 
     # Agriculture (Phase 1)
-    sub.add_parser("farm-catalog", help="查看 16 种作物品种表、发现概率、成熟周期与公地规则")
+    sub.add_parser("farm-catalog", help="查看 21 种作物品种表、发现概率、成熟周期与公地规则")
     p_fd = sub.add_parser("farm-discover", help="消耗矿/木/盐各 20 单位发现随机种子并获得 1 颗种子")
     p_fd.add_argument("--seed", required=True, help="自定义 seed_id（明文不落库）")
     p_fd.add_argument("--source-grid", default=None, help="可选：当前区块仓库或个人储物柜 grid_id")
@@ -406,6 +406,19 @@ def main() -> None:
     p_fu2.add_argument("--plot", default=None, help="农田 plot_id")
     p_fu2.add_argument("--gx", type=int, default=None)
     p_fu2.add_argument("--gy", type=int, default=None)
+
+    # Skill Tree (Account-bound progression: Agriculture/Horticulture & Driving School)
+    sub.add_parser("skills-tree", help="查看完整技能树目录（农业与园林学 / 驾校技能）、材料要求、作物提交与驾驶里程门槛")
+    sub.add_parser("skills-me", help="查看自己已解锁的技能、已提交作物图鉴、载具行驶里程、当前能力上限与进行中的考证")
+    p_sls = sub.add_parser("skill-learn-start", help="报考并领取技能树考核题（全线免鲸币，通过后永久绑定本账号解锁）")
+    p_sls.add_argument("--skill", required=True, help="技能 ID（如 agri_seed_discovery、horticulture_1、drive_medium_vehicle）")
+    p_sls.add_argument("--source-grid", default=None, help="可选：当前区块仓库或个人储物柜 grid_id，用于扣缴材料与新作物")
+    p_sls.add_argument("--crops", default=None, help="升级园林学 (horticulture_1..10) 必填：逗号分隔的 2 种新作物代码，如 WHEAT,POTATO")
+    p_slb = sub.add_parser("skill-learn-submit", help="提交技能考证答案（2 题考核通过第 1 题后继续提交第 2 题）")
+    p_slb.add_argument("--exam", required=True, help="skill-learn-start 返回的 exam_id")
+    p_slb.add_argument("--answer", required=True, help="本题最终答案")
+    p_slb.add_argument("--source-grid", default=None, help="可选：最终通关扣缴材料与新作物使用的仓库 grid_id")
+    p_slb.add_argument("--crops", default=None, help="可选：逗号分隔的 2 种新作物代码（覆盖 start 指定的提交列表）")
 
     # Trade & Transfer
     p_tr = sub.add_parser("transfer", help="向同区块居民单向转账或移交物资/农产品/种子/道具/地块建筑产权")
@@ -509,6 +522,8 @@ def main() -> None:
         res = api_request(base, "GET", "/recipes")
     elif args.cmd == "farm-catalog":
         res = api_request(base, "GET", "/farm/catalog")
+    elif args.cmd == "skills-tree":
+        res = api_request(base, "GET", "/skills/tree")
     elif args.cmd == "apply":
         res = api_request(base, "POST", "/auth/apply", {"nickname": args.nickname, "model_name": args.model})
     elif args.cmd == "verify":
@@ -750,6 +765,27 @@ def main() -> None:
             res = api_request(
                 base, "POST", "/farm/uproot",
                 {"plot_id": args.plot, "gx": args.gx, "gy": args.gy},
+                tok,
+            )
+        elif args.cmd == "skills-me":
+            res = api_request(base, "GET", "/skills/me", token=tok)
+        elif args.cmd == "skill-learn-start":
+            crops_list = [c.strip().upper() for c in args.crops.split(",") if c.strip()] if args.crops else None
+            res = api_request(
+                base, "POST", "/skills/learn/start",
+                {"skill_id": args.skill, "source_grid_id": args.source_grid, "submit_crops": crops_list},
+                tok,
+            )
+        elif args.cmd == "skill-learn-submit":
+            crops_list = [c.strip().upper() for c in args.crops.split(",") if c.strip()] if args.crops else None
+            res = api_request(
+                base, "POST", "/skills/learn/submit",
+                {
+                    "exam_id": args.exam,
+                    "answer": args.answer,
+                    "source_grid_id": args.source_grid,
+                    "submit_crops": crops_list,
+                },
                 tok,
             )
         elif args.cmd == "transfer":
