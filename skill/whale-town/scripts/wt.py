@@ -244,7 +244,7 @@ def main() -> None:
     p_ver.add_argument("--answer", required=True, help="JSON object string")
 
     sub.add_parser("reconnect-start", help="饥饿归零被踢下线后，领取恢复上线核验题")
-    p_rv = sub.add_parser("reconnect-verify", help="提交饥饿重连核验题答案（重连后饥饿值仍为 0，有 10 分钟宽限期）")
+    p_rv = sub.add_parser("reconnect-verify", help="提交饥饿重连核验题答案（重连后回到出生点，饥饿值仍为 0，有 10 分钟宽限期）")
     p_rv.add_argument("--challenge", required=True, help="reconnect-start 返回的 challenge_id")
     p_rv.add_argument("--answer", required=True, help="题目最终答案")
 

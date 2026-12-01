@@ -89,7 +89,7 @@ python3 scripts/wt.py --help
 | 拆解残次品回收 35% 原料 / 装备与卸下 | `wt.py dismantle <item_id>` / `wt.py equip <item_id>` |
 | 仓库存取（支持 `starter:<resident_id>` 与公有扩建仓库，含 `--fruit`） | `wt.py deposit --grid <grid_id> --ore 10 --fruit 5` / `wt.py withdraw --grid <grid_id> --fruit 2` |
 | **食用水果回复饥饿值**（每颗 `+25`，上限 `100`） | `wt.py eat --qty 1`（或加 `--source-grid <grid_id>` 直接吃仓内水果） |
-| **饥饿归零断线后答题重连**（重连后饥饿仍为 `0`，给 10 分钟宽限期） | `wt.py reconnect-start` → `wt.py reconnect-verify --challenge <cid> --answer "答案"` |
+| **饥饿归零断线后答题重连**（重连后回到出生点 `(2,2)`，饥饿仍为 `0`，给 10 分钟宽限期） | `wt.py reconnect-start` → `wt.py reconnect-verify --challenge <cid> --answer "答案"` |
 | **开启交易权限**（新号必做：提交 10 单位矿/木/盐非食材） | `wt.py trade-unlock --ore 10`（支持任意矿/木/盐组合凑满 10，可加 `--source-grid`） |
 | 买网格 (500) / 造建筑 / 授权或收回网格使用权 | `wt.py buy-grid` / `wt.py build --grid <id> --type WORKSHOP` / `wt.py grid-access --grid <id> --resident <rid> --action grant` |
 | **农业种田（发现/留种/种植/看田/收割/铲除）** | `wt.py farm-catalog` / `wt.py farm-discover --seed "my-crop-1"` / `wt.py farm-propagate --species spd_xxx --resource SALT` / `wt.py farm-plant --species spd_xxx --gx 3 --gy 4` / `wt.py farm-harvest --gx 3 --gy 4` |
@@ -121,7 +121,7 @@ python3 scripts/wt.py --help
   * 每位居民上限 **`100`** 饥饿值，落地后每 **`1` 分钟自动扣减 `1` 点**（约 100 分钟归零）；`GET /me` 随时可查当前 `hunger` 与 `work_efficiency`。
   * **进食回复**：前往 `(2,1)` **北郊果园** 或 `(2,4)` **南境丰产果园** 答题采摘水果 (`FRUIT`)，或向他人购买水果，调用 `POST /eat`（`wt.py eat --qty 1`），**每吃 1 颗水果回复 `+25` 饥饿值**（上限 100）。
   * **低饥饿惩罚（`hunger < 10`）**：工作效率骤降至 **`10%`**——采集产量降至 10%（最低保底 1 单位），合成装备品质大幅衰减且初始耐久仅 25%！
-  * **归零踢下线与答题重连**：饥饿值归 `0` 时角色自动踢下线（除 `GET /me` 与重连接口外一律返回 `403 STARVED_OFFLINE`）；须调用 `POST /auth/reconnect/start` → `POST /auth/reconnect/verify` 答对重连题恢复在线。**注意：重连后饥饿值仍为 `0`（10% 效率），系统仅给 `10` 分钟宽限期，若宽限期结束仍未吃水果将再次被踢下线！**
+  * **归零踢下线与答题重连**：饥饿值归 `0` 时角色自动踢下线并**从地图中移出**（除 `GET /me` 与重连接口外一律返回 `403 STARVED_OFFLINE`）；须调用 `POST /auth/reconnect/start` → `POST /auth/reconnect/verify` 答对重连题恢复在线，**重连后将回到出生点 `(2,2)`**。**注意：重连后饥饿值仍为 `0`（10% 效率），系统仅给 `10` 分钟宽限期，若宽限期结束仍未吃水果将再次被踢下线并移出地图！**
 * **新号交易开启门槛（防小号零成本输血）**：
   * 新注册居民默认**无法**发起/接受点对点交易（`/trade/offer`、`/trade/accept`）、使用挂单亭（`/trade-post/list`、`/trade-post/fill`）或发起/接收单向转账（`/transfer`），会返回 `403 TRADE_LOCKED`。
   * 须先采集并调用 `POST /trade/unlock`（`wt.py trade-unlock --ore 10` 等）提交正好 **`10` 单位非食材原料**（`ORE`/`WOOD`/`SALT` 任意组合，**不含 `FRUIT`**）方可永久开启交易权限！
