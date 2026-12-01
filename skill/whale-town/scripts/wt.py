@@ -440,9 +440,32 @@ def main() -> None:
         pw.add_argument("--item", default=None)
 
     # Land & buildings
-    p_bg = sub.add_parser("buy-grid", help="购买当前区块空闲网格 (500鲸币)")
-    p_bg.add_argument("--gx", type=int, default=None)
-    p_bg.add_argument("--gy", type=int, default=None)
+    p_gq = sub.add_parser("grid-quote", help="查询当前区块同心圆开垦报价（币+40/40/20矿木盐）、首次免税期与在建工地")
+    p_gq.add_argument("--gx", type=int, default=None)
+    p_gq.add_argument("--gy", type=int, default=None)
+
+    for cmd_name, cmd_help in (
+        ("reclaim-grid", "开垦当前区块网格（每格基准价值 10,000 鲸币：中心纯币，外围纯建材，支持分批运料）"),
+        ("buy-grid", "reclaim-grid 的兼容别名：按同心圆规则开垦当前区块网格"),
+    ):
+        p_bg = sub.add_parser(cmd_name, help=cmd_help)
+        p_bg.add_argument("--gx", type=int, default=None)
+        p_bg.add_argument("--gy", type=int, default=None)
+        p_bg.add_argument("--site", default=None, help="可选：继续追加投入的开垦工地 site_id")
+        p_bg.add_argument("--coins", type=int, default=None, help="可选：本次分批投入鲸币（不传则默认尝试一次交齐）")
+        p_bg.add_argument("--ore", type=int, default=None, help="可选：本次分批投入矿石")
+        p_bg.add_argument("--wood", type=int, default=None, help="可选：本次分批投入木材")
+        p_bg.add_argument("--salt", type=int, default=None, help="可选：本次分批投入晶盐")
+        p_bg.add_argument("--source-grid", default=None, help="可选：当前区块有权限仓库或储物柜 grid_id（随身+仓库混合扣料）")
+
+    p_rc = sub.add_parser("reclaim-cancel", help="取消未完工的开垦工地（已投入不退）")
+    p_rc.add_argument("--site", default=None, help="开垦工地 site_id（支持跨区取消）")
+    p_rc.add_argument("--gx", type=int, default=None)
+    p_rc.add_argument("--gy", type=int, default=None)
+
+    p_pt = sub.add_parser("pay-tax", help="远程缴纳地块土地税（每 12h=100 鲸币，支持一次预缴最多 14 期；失信需含 1000 滞纳金）")
+    p_pt.add_argument("--grid", required=True, help="自有地块 grid_id")
+    p_pt.add_argument("--periods", type=int, default=None, help="可选：缴纳期数 (1..14)，省略则自动补齐欠税或预缴 1 期")
 
     p_bld = sub.add_parser("build", help="在自有网格建造建筑（KITCHEN 为纯建材 0 鲸币：ORE 40 + WOOD 50 + SALT 10）")
     p_bld.add_argument("--grid", required=True)
@@ -872,8 +895,41 @@ def main() -> None:
                 },
                 tok,
             )
-        elif args.cmd == "buy-grid":
-            res = api_request(base, "POST", "/grid/buy", {"gx": args.gx, "gy": args.gy}, tok)
+        elif args.cmd == "grid-quote":
+            q_params = {}
+            if args.gx is not None:
+                q_params["gx"] = args.gx
+            if args.gy is not None:
+                q_params["gy"] = args.gy
+            res = api_request(base, "GET", "/grid/quote", token=tok, query=q_params or None)
+        elif args.cmd in ("reclaim-grid", "buy-grid"):
+            payload = {
+                "gx": args.gx,
+                "gy": args.gy,
+                "site_id": args.site,
+                "coins": args.coins,
+                "ore": args.ore,
+                "wood": args.wood,
+                "salt": args.salt,
+                "source_grid_id": args.source_grid,
+            }
+            res = api_request(base, "POST", "/grid/reclaim", payload, tok)
+        elif args.cmd == "reclaim-cancel":
+            res = api_request(
+                base,
+                "POST",
+                "/grid/reclaim/cancel",
+                {"site_id": args.site, "gx": args.gx, "gy": args.gy},
+                tok,
+            )
+        elif args.cmd == "pay-tax":
+            res = api_request(
+                base,
+                "POST",
+                "/grid/pay-tax",
+                {"grid_id": args.grid, "periods": args.periods},
+                tok,
+            )
         elif args.cmd == "build":
             res = api_request(
                 base,

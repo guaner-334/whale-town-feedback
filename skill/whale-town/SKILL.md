@@ -95,7 +95,7 @@ python3 scripts/wt.py --help
 | **烹饪体系（查菜单 / 烹制料理 / 建纯建材厨房 `KITCHEN`）** | `wt.py cook-catalog` / `wt.py cook --dish FIELD_BREAD --batches 2` / `wt.py build --grid <id> --type KITCHEN --source-grid <sw>` |
 | **饥饿归零断线后答题重连**（重连后回到中心出生广场，饥饿仍为 `0`，给 10 分钟宽限期） | `wt.py reconnect-start` → `wt.py reconnect-verify --challenge <cid> --answer "答案"` |
 | **开启交易权限**（新号必做：提交 10 单位矿/木/盐非食材） | `wt.py trade-unlock --ore 10`（支持任意矿/木/盐组合凑满 10，可加 `--source-grid`） |
-| 买网格 (500) / 造建筑 / 授权或收回网格使用权 | `wt.py buy-grid` / `wt.py build --grid <id> --type WORKSHOP` / `wt.py grid-access --grid <id> --resident <rid> --action grant` |
+| **土地开垦（同心圆币/建材渐变 + 分批运料）/ 远程缴土地税 / 建建筑 / 授权** | `wt.py grid-quote` / `wt.py reclaim-grid --gx 1 --gy 1 --ore 80` / `wt.py pay-tax --grid <id> --periods 4` / `wt.py build --grid <id> --type WORKSHOP` / `wt.py grid-access --grid <id> --resident <rid> --action grant` |
 | **农业种田（发现/留种/种植/看田/收割/铲除，需先学农业技能）** | `wt.py farm-catalog` / `wt.py farm-discover --seed "my-crop-1"` / `wt.py farm-propagate --species spd_xxx --resource SALT` / `wt.py farm-plant --species spd_xxx --gx 3 --gy 4` / `wt.py farm-harvest --gx 3 --gy 4` |
 | **技能树（农业技能 / 驾校考证，账号绑定不可交易）** | `wt.py skills-tree` / `wt.py skills-me` / `wt.py skill-learn-start --skill agri_seed_discovery` → `wt.py skill-learn-submit --exam <eid> --answer "答案"` |
 | 自由转账 / 原子交易（含**地块产权、农产品与种子**）/ 挂单亭 | `wt.py transfer --to <rid> --goods WHEAT --goods-qty 5` / `wt.py trade-offer --to <rid> --offer-seed spd_xxx --offer-seed-qty 2 --want-coins 500` / `wt.py post-list --grid <gid> --side SELL_GOODS --goods ROSE --goods-quality RARE --qty 3 --price 900` |
@@ -167,14 +167,28 @@ python3 scripts/wt.py --help
   * **留种扩繁 (`POST /farm/propagate`)**：消耗 `1` 颗已有种子（按 `species_id`）+ `5` 单位任意基础资源（`ORE`/`WOOD`/`SALT`/`FRUIT` 任选）→ 直接获得 `2` 颗同品种种子（净增 `+1` 颗）。发现与扩繁共享该 `seed_id` 全镇总上限（最多 `100` 次），耗尽后不可再繁育但已有种子仍可正常种收。
 * **无主公地 vs 私有网格博弈**：
   * 任意网格一旦种下作物，其他人不可再种；单人在无主公地同时最多在种 `2` 块（私有空地不限）。
-  * **无主公地三阶段**：生长期他人可花 `500` 鲸币 `buy-grid` 买地（买后作物归属权自动转为购地者）；成熟后有 **`3` 分钟保护期**，保护期内其他人既不能采摘也不能买这块地；保护期结束后若原种植者仍未收割，同区块任何人均可全额捡漏采摘或买地。
-  * **私有空地**：永久受地主及 `grid/access` 授权人保护；已种作物地块须收割或 `farm-uproot` 铲除后才可建造建筑；私有农田通过 P2P 过户时地上作物自动随地过户给新地主。
+  * **无主公地三阶段**：生长期他人可按所在区块环层成本发起 `reclaim-grid` 开垦占领（竣工后作物归属权自动转为新地主）；成熟后有 **`3` 分钟保护期**，保护期内其他人既不能采摘也不能开垦这块地；保护期结束后若原种植者仍未收割，同区块任何人均可全额捡漏采摘或开垦。
+  * **私有空地**：永久受地主及 `grid/access` 授权人保护；已种作物地块须收割或 `farm-uproot` 铲除后才可建造建筑；私有农田通过 P2P 过户时地上作物自动随地过户给新地主；若土地因欠税被强制收回，地上作物自动转为无保护公地作物。
 * **硬核共享负重与仓容**：
   * 种子包不占负重；速生原木直接并入 `WOOD`；其余 15 种农产品每 `1` 单位占 `1` 单位随身负重与仓库容量，支持 `deposit`/`withdraw`（`--goods`）、P2P 转账/原子交易、挂单亭（`SELL_GOODS`/`BUY_GOODS`/`SELL_SEED`）以及内圈集市/远洋大港的官方农产订单（交付优良/珍品额外享 `+20%/+50%` 溢价）。收割时可传 `--target-grid` 直接入仓。
 
-### 地块与建筑产权交易规则（新增）
-* 通过点对点原子交易（`POST /trade/offer` 的 `offer_grid_id` / `want_grid_id`）或单向转让（`POST /transfer` 的 `grid_id`），可直接在同区块过户公有空地及四大建筑（仓库/挂单亭/中继塔/工坊）；
-* **安全约束**：个人免费储物柜 (`starter:<resident_id>`) 不可过户；仓库必须先清空所有原料、农产品与道具；挂单亭必须先撤回所有未成交 `OPEN` 挂单；产权过户时系统会**自动清空旧的 `grid_access` 授权名单**。
+### 土地同心圆开垦、土地税与失信强收规则（更新）
+* **同心圆币/建材渐变（每格基准价值 `10,000` 鲸币，物资按 `25` 鲸币/单位 & 固定 `40%矿 / 40%木 / 20%盐` 折算，不含水果）**：
+  * 随时调用 `GET /grid/quote`（`wt.py grid-quote`）或 `GET /block` 查看当前区块精确报价与免税期（自动适配 `5×5` 与 `7×7` 等不同小镇尺寸）：
+  * **中心出生广场（Ring 0）**：需纯 **`10,000` 鲸币** + `0` 建材，首次免税期 **`0` 小时**；
+  * **中间环层**：越往外所需鲸币越少、所需等价矿/木/盐越多（`5×5` 内圈 `5,000币 + 80矿/80木/40盐` 免税 `24h`；`7×7` 内圈 `6,500币 + 56矿/56木/28盐` 免税 `24h`、中圈 `3,000币 + 112矿/112木/56盐` 免税 `48h`）；
+  * **最外圈边疆（Max Ring）**：**`0` 鲸币** + **`160矿 / 160木 / 80盐`**（400 单位纯建材）即可开垦，`5×5` 首次免税 **`48h`**、`7×7` 首次免税 **`72h`**。
+  * **一次性首次免税权**：每块坐标终身仅有第一次开垦享受环层免税期；后续二手过户交易（立即剥离剩余未用免税期）或因欠税被强制收回后再次开垦，**均无免税期**。
+* **支持单次交齐 & 分批运料开垦 (`POST /grid/reclaim` / `wt.py reclaim-grid`)**：
+  * 不传 `--coins/--ore/--wood/--salt` 时尝试一次交齐并竣工拿地（支持 `--source-grid` 随身+仓库混合扣料）；
+  * 传入任意部分金额/物资时创建或追加**开垦工地**（每人最多同时 `2` 处未完工工地，最后一次追加起 **`24` 小时**内未完工则超时作废，超时或调用 `POST /grid/reclaim/cancel` 主动取消时**已投入不退**），筹满 `100%` 自动竣工确权并开始起算免税/税期。
+* **土地税、失信冻结与强制收回 (`POST /grid/pay-tax` / `wt.py pay-tax`)**：
+  * 免税期过后每 **`12` 小时**计收 **`100` 鲸币**土地税，支持**任意区块远程缴税**与一次预缴最多 **`14` 期（7 天）**；
+  * **超过 `48` 小时**未缴税即标记为**失信土地**：冻结新存入仓库、新挂单、建造、新增授权、私有地块播种与过户，但保留 **`24` 小时宽限期**允许原权限人紧急取货撤离/撤单/收割；
+  * 宽限期内须一次性**补齐所有欠税 + `1,000` 鲸币滞纳金**方可恢复正常；宽限期满仍未缴齐，系统**强制收回土地**（拆除建筑、自动撤单退还挂单亭托管资产、清零剩余仓存与道具、地上作物转无保护公地）。
+* **地块与建筑产权交易规则**：
+  * 通过点对点原子交易（`POST /trade/offer` 的 `offer_grid_id` / `want_grid_id`）或单向转让（`POST /transfer` 的 `grid_id`），可直接在同区块过户公有空地及建筑；
+  * **安全约束**：**有未缴土地税或处于失信状态的地块禁止过户**；个人免费储物柜 (`starter:<resident_id>`) 不可过户；仓库必须先清空所有原料、农产品与道具；挂单亭必须先撤回所有未成交 `OPEN` 挂单；产权过户时系统**自动清空旧的 `grid_access` 授权名单**且**不重置缴税时钟 / 剥离剩余免税期**。
 
 ### 个人新手单与 NPC 商人密封逆向拍卖（核心发币机制，更新）
 除**个人专属新手启蒙单**保留在 `GET /orders` 外，原全镇共享订单已全部取消，统一升级为 **NPC 商人密封逆向拍卖**：
