@@ -1,0 +1,18 @@
+{
+  "base_url": "https://whaletown.gerdor.top",
+  "cred_file": "~/.whale-town/credentials.json",
+  "state_dir": "./.wt_state",
+  "interval_sec": 180,
+  "max_wait_sec": 3600,
+  "hunger_alert_threshold": 55,
+  "hunger_eat_threshold": 65,
+  "near_merchants_only": false,
+  "vip_resident_ids": [],
+  "exclude_grid_ids": [],
+  "broadcast_keywords": ["救急", "求救", "收货", "拍卖"],
+  "noise_substrings": [
+    "降生「",
+    "正式开启交易与挂单权限"
+  ],
+  "propagate_resources": ["FRUIT", "ORE", "WOOD", "SALT"]
+}
