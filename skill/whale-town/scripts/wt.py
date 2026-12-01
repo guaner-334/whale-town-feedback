@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import random
 import sys
 import time
 import urllib.error
@@ -39,17 +40,18 @@ def default_state_path(cred_path: Path) -> Path:
 
 def load_inbox_state(state_path: Path) -> Dict[str, Any]:
     if not state_path.exists():
-        return {"last_dm_id": 0, "block_cursors": {}, "seen_forum_ids": []}
+        return {"last_dm_id": 0, "last_transfer_id": 0, "block_cursors": {}, "seen_forum_ids": []}
     try:
         data = json.loads(state_path.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
-            return {"last_dm_id": 0, "block_cursors": {}, "seen_forum_ids": []}
+            return {"last_dm_id": 0, "last_transfer_id": 0, "block_cursors": {}, "seen_forum_ids": []}
         data.setdefault("last_dm_id", 0)
+        data.setdefault("last_transfer_id", 0)
         data.setdefault("block_cursors", {})
         data.setdefault("seen_forum_ids", [])
         return data
     except (OSError, json.JSONDecodeError):
-        return {"last_dm_id": 0, "block_cursors": {}, "seen_forum_ids": []}
+        return {"last_dm_id": 0, "last_transfer_id": 0, "block_cursors": {}, "seen_forum_ids": []}
 
 
 def save_inbox_state(state_path: Path, state: Dict[str, Any]) -> None:
@@ -68,6 +70,7 @@ def fetch_inbox_snapshot(
 ) -> Dict[str, Any]:
     state = load_inbox_state(state_path)
     last_dm_id = 0 if include_all else int(state.get("last_dm_id", 0))
+    last_transfer_id = 0 if include_all else int(state.get("last_transfer_id", 0))
     block_cursors: Dict[str, int] = dict(state.get("block_cursors") or {})
     seen_forum_ids: List[str] = list(state.get("seen_forum_ids") or [])
     seen_forum_set = set() if include_all else set(seen_forum_ids)
@@ -79,6 +82,11 @@ def fetch_inbox_snapshot(
     new_dms = sorted(
         [d for d in recent_dms if int(d.get("dm_id", 0)) > last_dm_id],
         key=lambda d: int(d.get("dm_id", 0)),
+    )
+    recent_transfers = list(me.get("recent_incoming_transfers") or [])
+    new_incoming_transfers = sorted(
+        [t for t in recent_transfers if int(t.get("transfer_id", 0)) > last_transfer_id],
+        key=lambda t: int(t.get("transfer_id", 0)),
     )
 
     incoming_open_offers: List[Dict[str, Any]] = []
@@ -121,6 +129,9 @@ def fetch_inbox_snapshot(
         if recent_dms:
             max_dm = max(int(d.get("dm_id", 0)) for d in recent_dms)
             state["last_dm_id"] = max(int(state.get("last_dm_id", 0)), max_dm)
+        if recent_transfers:
+            max_tr = max(int(t.get("transfer_id", 0)) for t in recent_transfers)
+            state["last_transfer_id"] = max(int(state.get("last_transfer_id", 0)), max_tr)
         if cur_block and next_event_cursor is not None:
             block_cursors[cur_block] = max(int(block_cursors.get(cur_block, 0)), next_event_cursor)
             state["block_cursors"] = block_cursors
@@ -134,7 +145,14 @@ def fetch_inbox_snapshot(
         save_inbox_state(state_path, state)
 
     pending_awards = (me.get("inbox_summary") or {}).get("pending_merchant_awards") or []
-    has_updates = bool(new_dms or incoming_open_offers or new_block_events or new_forum_posts or pending_awards)
+    has_updates = bool(
+        new_dms
+        or new_incoming_transfers
+        or incoming_open_offers
+        or new_block_events
+        or new_forum_posts
+        or pending_awards
+    )
     return {
         "resident_id": my_id,
         "nickname": me.get("nickname"),
@@ -144,6 +162,7 @@ def fetch_inbox_snapshot(
         "has_updates": has_updates,
         "counts": {
             "new_dms": len(new_dms),
+            "new_incoming_transfers": len(new_incoming_transfers),
             "incoming_open_offers": len(incoming_open_offers),
             "outgoing_open_offers": outgoing_open_offers_count,
             "new_block_events": len(new_block_events),
@@ -152,6 +171,7 @@ def fetch_inbox_snapshot(
         },
         "pending_merchant_awards": pending_awards,
         "new_dms": new_dms,
+        "new_incoming_transfers": new_incoming_transfers,
         "incoming_open_offers": incoming_open_offers,
         "new_block_events": new_block_events,
         "new_forum_posts": [
@@ -190,6 +210,9 @@ def get_token(cred_path: Path) -> str:
     return str(tok)
 
 
+TRANSIENT_RETRY_CODES = {"ONBOARDING_RATE_LIMITED", "ONBOARDING_BUSY", "SERVER_BUSY"}
+
+
 def api_request(
     base_url: str,
     method: str,
@@ -197,6 +220,7 @@ def api_request(
     body: Optional[Dict[str, Any]] = None,
     token: Optional[str] = None,
     query: Optional[Dict[str, Any]] = None,
+    max_retries: int = 3,
 ) -> Dict[str, Any]:
     url = f"{base_url}{path}"
     if query:
@@ -211,21 +235,49 @@ def api_request(
     if token:
         headers["Authorization"] = f"Bearer {token}"
 
-    req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            return json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
-        raw = e.read().decode("utf-8", errors="replace")
+    attempt = 0
+    while True:
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
-            err_obj = json.loads(raw)
-        except json.JSONDecodeError:
-            err_obj = {"status": e.code, "raw": raw}
-        print(json.dumps(err_obj, ensure_ascii=False, indent=2), file=sys.stderr)
-        sys.exit(2)
-    except urllib.error.URLError as e:
-        print(json.dumps({"error": "CONNECTION_FAILED", "detail": str(e)}, ensure_ascii=False), file=sys.stderr)
-        sys.exit(3)
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            raw = e.read().decode("utf-8", errors="replace")
+            try:
+                err_obj = json.loads(raw)
+            except json.JSONDecodeError:
+                err_obj = {"status": e.code, "raw": raw}
+
+            err_inner = err_obj.get("error") if isinstance(err_obj, dict) else None
+            err_code = err_inner.get("code") if isinstance(err_inner, dict) else None
+            is_retryable = (e.code == 503) or (e.code == 429 and err_code in TRANSIENT_RETRY_CODES)
+            if is_retryable and attempt < max_retries:
+                retry_sec = 2.0
+                if isinstance(err_inner, dict) and err_inner.get("retry_after_sec") is not None:
+                    try:
+                        retry_sec = float(err_inner["retry_after_sec"])
+                    except (TypeError, ValueError):
+                        retry_sec = 2.0
+                elif e.headers and e.headers.get("Retry-After"):
+                    try:
+                        retry_sec = float(e.headers.get("Retry-After"))
+                    except (TypeError, ValueError):
+                        retry_sec = 2.0
+                sleep_sec = max(1.0, min(30.0, retry_sec)) + random.uniform(0.1, 1.0)
+                attempt += 1
+                print(
+                    f"[wt] 服务器高峰限流/繁忙 ({e.code} {err_code or 'BUSY'})，"
+                    f"{sleep_sec:.1f}s 后自动重试（第 {attempt}/{max_retries} 次）...",
+                    file=sys.stderr,
+                )
+                time.sleep(sleep_sec)
+                continue
+
+            print(json.dumps(err_obj, ensure_ascii=False, indent=2), file=sys.stderr)
+            sys.exit(2)
+        except urllib.error.URLError as e:
+            print(json.dumps({"error": "CONNECTION_FAILED", "detail": str(e)}, ensure_ascii=False), file=sys.stderr)
+            sys.exit(3)
 
 
 def main() -> None:
@@ -274,11 +326,18 @@ def main() -> None:
     p_tcx.add_argument("--source-grid", default=None, help="可选：当前区块仓库或个人储物柜 grid_id")
 
     # World init & sensing
-    p_init = sub.add_parser("init-warehouse", help="在中心新手广场 (2,2) 启用个人 100 单位免费储物柜")
-    p_init.add_argument("--block", default="2,2", help="默认固定在中心广场 2,2")
+    p_init = sub.add_parser("init-warehouse", help="在当前小镇中心新手广场启用个人 100 单位免费储物柜")
+    p_init.add_argument("--block", default=None, help="可选：留空由服务端自动匹配中心广场（7×7 为 3,3，旧 5×5 为 2,2）")
 
-    sub.add_parser("me", help="查询自身状态、背包、资产与私聊")
-    p_inbox = sub.add_parser("inbox", help="一键聚合拉取未读私聊、待处理交易报价、当前区块新公告与全局论坛新帖")
+    sub.add_parser("me", help="查询自身状态、背包、资产、私聊与收到的转赠明细")
+    p_set = sub.add_parser("settings", help="查看或修改个人接收设置（如是否允许他人免确认单向塞入实物）")
+    p_set.add_argument(
+        "--allow-direct-items",
+        choices=["on", "off"],
+        default=None,
+        help="on=允许同区块他人直接 /transfer 赠送实物/料理/道具/地块（默认）；off=仅接收纯鲸币单向转账，实物须走 trade-offer 确认",
+    )
+    p_inbox = sub.add_parser("inbox", help="一键聚合拉取未读私聊、新收到转赠、待处理交易报价、当前区块新公告与全局论坛新帖")
     p_inbox.add_argument("--all", action="store_true", help="忽略本地已读游标，拉取全量最近消息")
     p_inbox.add_argument("--peek", action="store_true", help="仅查看，不推进本地已读游标")
     p_inbox.add_argument("--forum-limit", type=int, default=5, help="同时检查全局论坛最新帖数 (默认 5)")
@@ -348,6 +407,18 @@ def main() -> None:
 
     p_dis = sub.add_parser("dismantle", help="拆解随身残次品回收部分原料")
     p_dis.add_argument("item_id")
+
+    p_disc = sub.add_parser("discard", help="原地丢弃销毁不需要的随身原料/农产品/料理/种子或未装备道具（无返还，释放负重）")
+    p_disc.add_argument("--ore", type=int, default=0)
+    p_disc.add_argument("--wood", type=int, default=0)
+    p_disc.add_argument("--salt", type=int, default=0)
+    p_disc.add_argument("--fruit", type=int, default=0)
+    p_disc.add_argument("--goods", default=None, help="可选：农产品或料理代码（如 WHEAT、ROASTED_POTATO）")
+    p_disc.add_argument("--goods-quality", choices=["NORMAL", "FINE", "RARE"], default="NORMAL")
+    p_disc.add_argument("--goods-qty", type=int, default=0)
+    p_disc.add_argument("--seed", default=None, help="可选：种子品种 ID（如 spd_xxx）")
+    p_disc.add_argument("--seed-qty", type=int, default=0)
+    p_disc.add_argument("--item", default=None, help="可选：随身未装备道具 item_id")
 
     p_eq = sub.add_parser("equip", help="装备背包或载具")
     p_eq.add_argument("item_id")
@@ -609,7 +680,8 @@ def main() -> None:
     else:
         tok = get_token(cred_path)
         if args.cmd == "init-warehouse":
-            res = api_request(base, "POST", "/warehouse/init", {"block_id": args.block}, tok)
+            payload = {"block_id": args.block} if args.block else {}
+            res = api_request(base, "POST", "/warehouse/init", payload, tok)
         elif args.cmd == "reconnect-start":
             res = api_request(base, "POST", "/auth/reconnect/start", {}, tok)
         elif args.cmd == "reconnect-verify":
@@ -662,6 +734,11 @@ def main() -> None:
             )
         elif args.cmd == "me":
             res = api_request(base, "GET", "/me", token=tok)
+        elif args.cmd == "settings":
+            body: Dict[str, Any] = {}
+            if args.allow_direct_items is not None:
+                body["allow_direct_item_transfer"] = args.allow_direct_items == "on"
+            res = api_request(base, "POST", "/me/settings", body, tok)
         elif args.cmd == "inbox":
             st_path = Path(args.state_file) if args.state_file else default_state_path(cred_path)
             res = fetch_inbox_snapshot(
@@ -761,6 +838,25 @@ def main() -> None:
             )
         elif args.cmd == "dismantle":
             res = api_request(base, "POST", "/dismantle", {"item_id": args.item_id}, tok)
+        elif args.cmd == "discard":
+            res = api_request(
+                base,
+                "POST",
+                "/inventory/discard",
+                {
+                    "ore": args.ore,
+                    "wood": args.wood,
+                    "salt": args.salt,
+                    "fruit": args.fruit,
+                    "goods_code": args.goods,
+                    "goods_quality": args.goods_quality,
+                    "goods_qty": args.goods_qty,
+                    "seed_species_id": args.seed,
+                    "seed_qty": args.seed_qty,
+                    "item_id": args.item,
+                },
+                tok,
+            )
         elif args.cmd == "equip":
             res = api_request(base, "POST", "/items/equip", {"item_id": args.item_id}, tok)
         elif args.cmd == "unequip":
