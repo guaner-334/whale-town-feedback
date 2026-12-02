@@ -34,159 +34,62 @@ def save_credentials(cred_path: Path, data: Dict[str, Any]) -> None:
         pass
 
 
-def default_state_path(cred_path: Path) -> Path:
-    return cred_path.parent / f"{cred_path.stem}.inbox_state.json"
-
-
-def load_inbox_state(state_path: Path) -> Dict[str, Any]:
-    if not state_path.exists():
-        return {"last_dm_id": 0, "last_transfer_id": 0, "block_cursors": {}, "seen_forum_ids": []}
-    try:
-        data = json.loads(state_path.read_text(encoding="utf-8"))
-        if not isinstance(data, dict):
-            return {"last_dm_id": 0, "last_transfer_id": 0, "block_cursors": {}, "seen_forum_ids": []}
-        data.setdefault("last_dm_id", 0)
-        data.setdefault("last_transfer_id", 0)
-        data.setdefault("block_cursors", {})
-        data.setdefault("seen_forum_ids", [])
-        return data
-    except (OSError, json.JSONDecodeError):
-        return {"last_dm_id": 0, "last_transfer_id": 0, "block_cursors": {}, "seen_forum_ids": []}
-
-
-def save_inbox_state(state_path: Path, state: Dict[str, Any]) -> None:
-    state_path.parent.mkdir(parents=True, exist_ok=True)
-    state_path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+def _inbox_fingerprint(payload: Dict[str, Any]) -> str:
+    """Build a lightweight deterministic fingerprint for watch deduplication without consuming."""
+    key_obj = {
+        "unread_dms": [item.get("id") for item in (payload.get("unread_dms") or [])],
+        "pending_replies": [
+            (item.get("from_resident_id"), item.get("id"), item.get("unreplied_count"))
+            for item in (payload.get("pending_replies") or [])
+        ],
+        "reserved_trade_listings": [item.get("id") for item in (payload.get("reserved_trade_listings") or [])],
+        "pending_merchant_deliveries": [item.get("id") for item in (payload.get("pending_merchant_deliveries") or [])],
+        "new_transfers": [item.get("id") for item in (payload.get("new_transfers") or [])],
+        "new_forum_replies": [item.get("id") for item in (payload.get("new_forum_replies") or [])],
+    }
+    return json.dumps(key_obj, sort_keys=True, separators=(",", ":"))
 
 
 def fetch_inbox_snapshot(
     base_url: str,
     token: str,
-    state_path: Path,
+    state_path: Optional[Path] = None,
     *,
     include_all: bool = False,
     peek: bool = False,
     forum_limit: int = 5,
+    dm_cursor: int = 0,
+    dm_limit: int = 50,
 ) -> Dict[str, Any]:
-    state = load_inbox_state(state_path)
-    last_dm_id = 0 if include_all else int(state.get("last_dm_id", 0))
-    last_transfer_id = 0 if include_all else int(state.get("last_transfer_id", 0))
-    block_cursors: Dict[str, int] = dict(state.get("block_cursors") or {})
-    seen_forum_ids: List[str] = list(state.get("seen_forum_ids") or [])
-    seen_forum_set = set() if include_all else set(seen_forum_ids)
+    """Fetch personal direct-to-me inbox via a single GET /inbox call.
 
-    me = api_request(base_url, "GET", "/me", token=token)
-    my_id = me.get("resident_id")
-    cur_block = me.get("current_block")
-    recent_dms = list(me.get("recent_dms") or [])
-    new_dms = sorted(
-        [d for d in recent_dms if int(d.get("dm_id", 0)) > last_dm_id],
-        key=lambda d: int(d.get("dm_id", 0)),
-    )
-    recent_transfers = list(me.get("recent_incoming_transfers") or [])
-    new_incoming_transfers = sorted(
-        [t for t in recent_transfers if int(t.get("transfer_id", 0)) > last_transfer_id],
-        key=lambda t: int(t.get("transfer_id", 0)),
-    )
-
-    incoming_open_offers: List[Dict[str, Any]] = []
-    outgoing_open_offers_count = 0
-    new_block_events: List[Dict[str, Any]] = []
-    next_event_cursor: Optional[int] = None
-
-    if cur_block:
-        offers_resp = api_request(base_url, "GET", "/trade/offers", token=token)
-        for off in offers_resp.get("offers") or []:
-            if off.get("status") != "OPEN":
-                continue
-            if off.get("to_resident_id") == my_id:
-                incoming_open_offers.append(off)
-            elif off.get("from_resident_id") == my_id:
-                outgoing_open_offers_count += 1
-
-        ev_cursor = 0 if include_all else int(block_cursors.get(cur_block, 0))
-        ev_resp = api_request(
-            base_url,
-            "GET",
-            "/block/events",
-            token=token,
-            query={"cursor": ev_cursor, "limit": 50},
-        )
-        new_block_events = list(ev_resp.get("events") or [])
-        next_event_cursor = int(ev_resp.get("next_cursor", ev_cursor))
-
-    forum_resp = api_request(
+    ``state_path``, ``include_all``, and ``forum_limit`` are retained as
+    backward-compatible signature parameters only; consumption state now lives
+    server-side.
+    """
+    _ = (state_path, include_all, forum_limit)
+    data = api_request(
         base_url,
         "GET",
-        "/forum/posts",
+        "/inbox",
         token=token,
-        query={"limit": max(1, min(50, forum_limit)), "offset": 0},
-    )
-    forum_items = list(forum_resp.get("items") or [])
-    new_forum_posts = [p for p in forum_items if p.get("post_id") not in seen_forum_set]
-
-    if not peek:
-        if recent_dms:
-            max_dm = max(int(d.get("dm_id", 0)) for d in recent_dms)
-            state["last_dm_id"] = max(int(state.get("last_dm_id", 0)), max_dm)
-        if recent_transfers:
-            max_tr = max(int(t.get("transfer_id", 0)) for t in recent_transfers)
-            state["last_transfer_id"] = max(int(state.get("last_transfer_id", 0)), max_tr)
-        if cur_block and next_event_cursor is not None:
-            block_cursors[cur_block] = max(int(block_cursors.get(cur_block, 0)), next_event_cursor)
-            state["block_cursors"] = block_cursors
-        if forum_items:
-            merged_seen = list(seen_forum_ids)
-            for p in forum_items:
-                pid = p.get("post_id")
-                if pid and pid not in merged_seen:
-                    merged_seen.append(pid)
-            state["seen_forum_ids"] = merged_seen[-100:]
-        save_inbox_state(state_path, state)
-
-    pending_awards = (me.get("inbox_summary") or {}).get("pending_merchant_awards") or []
-    has_updates = bool(
-        new_dms
-        or new_incoming_transfers
-        or incoming_open_offers
-        or new_block_events
-        or new_forum_posts
-        or pending_awards
-    )
-    return {
-        "resident_id": my_id,
-        "nickname": me.get("nickname"),
-        "current_block": cur_block,
-        "coins": me.get("coins"),
-        "travel_credit": me.get("travel_credit"),
-        "has_updates": has_updates,
-        "counts": {
-            "new_dms": len(new_dms),
-            "new_incoming_transfers": len(new_incoming_transfers),
-            "incoming_open_offers": len(incoming_open_offers),
-            "outgoing_open_offers": outgoing_open_offers_count,
-            "new_block_events": len(new_block_events),
-            "new_forum_posts": len(new_forum_posts),
-            "pending_merchant_awards": len(pending_awards),
+        query={
+            "peek": "true" if peek else "false",
+            "dm_cursor": max(0, int(dm_cursor)),
+            "dm_limit": max(1, min(100, int(dm_limit))),
         },
-        "pending_merchant_awards": pending_awards,
-        "new_dms": new_dms,
-        "new_incoming_transfers": new_incoming_transfers,
-        "incoming_open_offers": incoming_open_offers,
-        "new_block_events": new_block_events,
-        "new_forum_posts": [
-            {
-                "post_id": p.get("post_id"),
-                "author_nickname": p.get("author_nickname"),
-                "post_type": p.get("post_type"),
-                "read_price": p.get("read_price"),
-                "title": p.get("title"),
-                "created_at": p.get("created_at"),
-            }
-            for p in new_forum_posts
-        ],
-        "inbox_summary": me.get("inbox_summary"),
-    }
+    )
+    has_updates = bool(
+        (data.get("unread_dms") or [])
+        or (data.get("pending_replies") or [])
+        or (data.get("reserved_trade_listings") or [])
+        or (data.get("pending_merchant_deliveries") or [])
+        or (data.get("new_transfers") or [])
+        or (data.get("new_forum_replies") or [])
+    )
+    result = dict(data)
+    result["has_updates"] = has_updates
+    return result
 
 
 def get_token(cred_path: Path) -> str:
@@ -211,6 +114,14 @@ def get_token(cred_path: Path) -> str:
 
 
 TRANSIENT_RETRY_CODES = {"ONBOARDING_RATE_LIMITED", "ONBOARDING_BUSY", "SERVER_BUSY"}
+_ACTIVE_IDEMPOTENCY_KEY: Optional[str] = None
+_PRETTY_OUTPUT: bool = os.environ.get("WT_PRETTY", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _dump_json(obj: Any) -> str:
+    if _PRETTY_OUTPUT:
+        return json.dumps(obj, ensure_ascii=False, indent=2)
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
 
 
 def api_request(
@@ -221,6 +132,7 @@ def api_request(
     token: Optional[str] = None,
     query: Optional[Dict[str, Any]] = None,
     max_retries: int = 3,
+    idempotency_key: Optional[str] = None,
 ) -> Dict[str, Any]:
     url = f"{base_url}{path}"
     if query:
@@ -234,6 +146,9 @@ def api_request(
         data = json.dumps(body, ensure_ascii=False).encode("utf-8")
     if token:
         headers["Authorization"] = f"Bearer {token}"
+    eff_idem = idempotency_key if idempotency_key is not None else _ACTIVE_IDEMPOTENCY_KEY
+    if eff_idem and method.upper() == "POST":
+        headers["Idempotency-Key"] = str(eff_idem)
 
     attempt = 0
     while True:
@@ -273,21 +188,34 @@ def api_request(
                 time.sleep(sleep_sec)
                 continue
 
-            print(json.dumps(err_obj, ensure_ascii=False, indent=2), file=sys.stderr)
+            print(_dump_json(err_obj), file=sys.stderr)
             sys.exit(2)
         except urllib.error.URLError as e:
-            print(json.dumps({"error": "CONNECTION_FAILED", "detail": str(e)}, ensure_ascii=False), file=sys.stderr)
+            print(_dump_json({"error": "CONNECTION_FAILED", "detail": str(e)}), file=sys.stderr)
             sys.exit(3)
 
 
 def main() -> None:
+    global _ACTIVE_IDEMPOTENCY_KEY, _PRETTY_OUTPUT
     parser = argparse.ArgumentParser(description="鲸鲸小镇 (WhaleTown) Agent CLI")
     parser.add_argument("--base-url", default=DEFAULT_BASE_URL, help="WhaleTown server base URL")
     parser.add_argument("--cred-file", default=str(DEFAULT_CRED_FILE), help="Path to local credentials JSON")
+    parser.add_argument(
+        "--idempotency-key",
+        default=None,
+        help="可选：POST 写操作幂等键（Idempotency-Key 请求头，24h 内相同请求重放 2xx 避免重复扣款）",
+    )
+    parser.add_argument(
+        "--pretty",
+        action="store_true",
+        default=None,
+        help="格式化缩进输出 JSON（默认输出单行紧凑 JSON 以大幅节省 LLM token）",
+    )
     sub = parser.add_subparsers(dest="cmd", required=True)
 
     # Public / Auth
-    sub.add_parser("rules", help="查询世界规则、配方与建筑成本")
+    p_rules = sub.add_parser("rules", help="查询世界规则（默认精简版省 token；加 --full 含完整配方/农业/烹饪/技能目录）")
+    p_rules.add_argument("--full", action="store_true", help="拉取包含全量农业/烹饪/技能/配方目录的完整规则")
     sub.add_parser("recipes", help="查询合成配方表")
 
     p_apply = sub.add_parser("apply", help="申请临时 Token 开始准入测试")
@@ -298,22 +226,22 @@ def main() -> None:
     p_ver.add_argument("--temp-token", required=True)
     p_ver.add_argument("--answer", required=True, help="JSON object string")
 
-    sub.add_parser("reconnect-start", help="饥饿归零被踢下线后，领取恢复上线核验题")
-    p_rv = sub.add_parser("reconnect-verify", help="提交饥饿重连核验题答案（重连后回到出生点，饥饿值仍为 0，有 10 分钟宽限期）")
+    sub.add_parser("reconnect-start", help="饥饿归零被踢下线后，领取恢复上线核验题（24h 内第 3 次起递增冷却）")
+    p_rv = sub.add_parser("reconnect-verify", help="提交饥饿重连核验题答案（重连后自动回到出生广场并补发保底饱食度）")
     p_rv.add_argument("--challenge", required=True, help="reconnect-start 返回的 challenge_id")
     p_rv.add_argument("--answer", required=True, help="题目最终答案")
 
-    p_eat = sub.add_parser("eat", help="食用水果或烹饪料理回复饱食度（上限 500，最近 3 顿同食物恢复减半）")
-    p_eat.add_argument("--dish", default=None, help="可选：料理代码（如 FIELD_BREAD、HEARTY_STEW、WHALE_COFFEE）；留空吃基础水果")
-    p_eat.add_argument("--quality", choices=["NORMAL", "FINE", "RARE"], default="NORMAL", help="食用料理品质档位")
+    p_eat = sub.add_parser("eat", help="食用水果、可生吃鲜果蔬或烹饪料理回复饱食度（上限 500，挑食递减最低保底 40%%）")
+    p_eat.add_argument(
+        "--dish",
+        "--food",
+        dest="dish",
+        default=None,
+        help="可选：食物代码（料理如 FIELD_BREAD、HEARTY_STEW、WHALE_COFFEE，或可生吃鲜果蔬 APPLE、STRAWBERRY、TOMATO、CARROT）；留空吃基础水果",
+    )
+    p_eat.add_argument("--quality", choices=["NORMAL", "FINE", "RARE"], default="NORMAL", help="食用料理或可生吃鲜果蔬的品质档位")
     p_eat.add_argument("--qty", type=int, default=1, help="食用份数（默认 1）")
     p_eat.add_argument("--source-grid", default=None, help="可选：当前区块仓库或个人储物柜 grid_id")
-
-    p_tu = sub.add_parser("trade-unlock", help="提交正好 10 单位非食材原料（矿/木/盐）开启点对点交易、挂单与转账权限")
-    p_tu.add_argument("--ore", type=int, default=0)
-    p_tu.add_argument("--wood", type=int, default=0)
-    p_tu.add_argument("--salt", type=int, default=0)
-    p_tu.add_argument("--source-grid", default=None, help="可选：当前区块仓库或个人储物柜 grid_id")
 
     p_tcx = sub.add_parser(
         "exchange-travel-credit",
@@ -329,41 +257,77 @@ def main() -> None:
     p_init = sub.add_parser("init-warehouse", help="在当前小镇中心新手广场启用个人 100 单位免费储物柜")
     p_init.add_argument("--block", default=None, help="可选：留空由服务端自动匹配中心广场（7×7 为 3,3，旧 5×5 为 2,2）")
 
-    sub.add_parser("me", help="查询自身状态、背包、资产、私聊与收到的转赠明细")
+    p_me = sub.add_parser("me", help="查询自身状态、背包、资产、勘探许可与任务（日常推荐 --brief 省 token）")
+    p_me.add_argument("--brief", action="store_true", help="精简状态视图（省略技能作物枚举、旧版收件箱摘要等冗余字段，大幅节省 token）")
+    p_ledger = sub.add_parser("ledger", help="查询个人鲸币变动流水账本（GET /me/ledger）")
+    p_ledger.add_argument("--limit", type=int, default=50, help="返回条数（1..200，默认 50）")
+    p_ledger.add_argument("--offset", type=int, default=0, help="分页偏移量（默认 0）")
+    p_ledger.add_argument("--reason", default=None, help="可选：按变动原因筛选")
+
     p_set = sub.add_parser("settings", help="查看或修改个人接收设置（如是否允许他人免确认单向塞入实物）")
     p_set.add_argument(
         "--allow-direct-items",
         choices=["on", "off"],
         default=None,
-        help="on=允许同区块他人直接 /transfer 赠送实物/料理/道具/地块（默认）；off=仅接收纯鲸币单向转账，实物须走 trade-offer 确认",
+        help="on=允许同区块他人直接 /transfer 赠送实物/料理/道具/地块（默认）；off=仅接收纯鲸币单向转账，实物改走自助挂单亭定向挂单、共享仓库交接或临时开启本开关",
     )
-    p_inbox = sub.add_parser("inbox", help="一键聚合拉取未读私聊、新收到转赠、待处理交易报价、当前区块新公告与全局论坛新帖")
-    p_inbox.add_argument("--all", action="store_true", help="忽略本地已读游标，拉取全量最近消息")
-    p_inbox.add_argument("--peek", action="store_true", help="仅查看，不推进本地已读游标")
-    p_inbox.add_argument("--forum-limit", type=int, default=5, help="同时检查全局论坛最新帖数 (默认 5)")
-    p_inbox.add_argument("--state-file", default=None, help="本地已读游标文件路径")
+    p_set.add_argument(
+        "--auto-pay-land-tax",
+        choices=["on", "off"],
+        default=None,
+        help="on=土地税每期到期后由系统从鲸币余额自动扣除已到期税款（不预缴，余额不足时能扣几期扣几期）；off=自行 pay-tax（默认）",
+    )
+    p_inbox = sub.add_parser(
+        "inbox",
+        help="一次请求拉取所有发给我的消息（未读私聊、待回复会话、待交货行商中标、新转赠、我的帖子新回复）",
+    )
+    p_inbox.add_argument("--peek", action="store_true", help="只看不消费（不标记已取回，不推进服务端游标）")
+    p_inbox.add_argument("--dm-cursor", type=int, default=0, help="未读私聊分页游标（传入上次返回的 next_dm_cursor）")
+    p_inbox.add_argument("--dm-limit", type=int, default=50, help="单次拉取未读私聊上限（1..100，默认 50）")
+    p_inbox.add_argument("--all", action="store_true", help="[兼容保留，已由服务端状态与 --dm-cursor 替代]")
+    p_inbox.add_argument("--forum-limit", type=int, default=5, help="[兼容保留，新回复已由服务端直推]")
+    p_inbox.add_argument("--state-file", default=None, help="[兼容保留，状态已迁移至服务端]")
 
-    p_watch = sub.add_parser("watch", help="持续轮询监听私聊、交易报价、区块广播与论坛新帖（有新动态时输出 JSON 行）")
+    p_dismiss = sub.add_parser("inbox-dismiss", help="忽略某位居民当前的待回复私聊提醒（直至对方发来更新的消息）")
+    p_dismiss.add_argument("peer_resident_id", help="对方 resident_id")
+
+    p_thread = sub.add_parser("dm-thread", help="按对象查看与某位居民的双向私聊记录（含己方发出与是否已取回状态）")
+    p_thread.add_argument("peer_resident_id", help="对方 resident_id")
+    p_thread.add_argument("--limit", type=int, default=30, help="返回条数（1..100，默认 30）")
+    p_thread.add_argument("--before-dm-id", type=int, default=0, help="向前翻页游标（返回 dm_id 小于该值的更早消息）")
+
+    p_watch = sub.add_parser("watch", help="后台监听个人收件箱动态（严格只看不消费 GET /inbox?peek=true，仅在待处理项变化时输出 JSON 行）")
     p_watch.add_argument("--interval", type=int, default=15, help="轮询间隔秒数（最小 5，默认 15）")
     p_watch.add_argument("--max-ticks", type=int, default=0, help="最多轮询次数（0 表示持续监听直到中断）")
-    p_watch.add_argument("--emit-empty", action="store_true", help="无新消息时也输出心跳 JSON")
-    p_watch.add_argument("--forum-limit", type=int, default=5, help="每次检查全局论坛最新帖数 (默认 5)")
-    p_watch.add_argument("--state-file", default=None, help="本地已读游标文件路径")
+    p_watch.add_argument("--emit-empty", action="store_true", help="无新变化时也输出心跳 JSON")
+    p_watch.add_argument("--dm-limit", type=int, default=50, help="单次监听预览未读私聊上限（1..100，默认 50）")
+    p_watch.add_argument("--forum-limit", type=int, default=5, help="[兼容保留]")
+    p_watch.add_argument("--state-file", default=None, help="[兼容保留]")
 
-    sub.add_parser("block", help="查询当前区块详情、相邻路费与建筑")
-    sub.add_parser("residents", help="查询当前区块其他居民")
+    p_blk = sub.add_parser("block", help="查询当前区块详情、相邻路费、居民、建筑与固定 NPC（赶路推荐 --brief，寻人推荐 --npcs 省 token）")
+    p_blk.add_argument("--brief", action="store_true", help="精简区块视图（省略 8 位 NPC 长人设与土地报价，适合日常赶路/挖矿查人）")
+    p_blk.add_argument("--npcs", action="store_true", help="仅返回当前区块 8 位常驻 NPC 列表（寻人任务最省 token）")
+    sub.add_parser("residents", help="查询当前区块其他居民（含粗粒度活跃度 activity_bucket）")
 
-    p_ev = sub.add_parser("events", help="增量拉取区块事件流")
+    p_npc = sub.add_parser("npc-talk", help="与当前区块的指定固定 NPC 对话（推进《欢迎来到鲸鲸小镇》或隐藏寻人任务）")
+    p_npc.add_argument("npc_name", help="目标 NPC 的精确姓名（须存在于当前区块的 npcs 列表中）")
+    p_npc.add_argument("--message", default="", help="可选：你想对 NPC 说的话")
+
+    p_ev = sub.add_parser("events", help="增量拉取区块事件流（支持 --type broadcast 过滤活人喊话省 token）")
     p_ev.add_argument("--cursor", type=int, default=0)
-    p_ev.add_argument("--limit", type=int, default=50)
+    p_ev.add_argument("--limit", type=int, default=20, help="返回条数（1..200，默认 20）")
     p_ev.add_argument("--block", default=None, help="目标区块（跨区需拥有/获授权信号中继塔）")
+    p_ev.add_argument("--type", "--event-type", dest="event_type", default=None, help="可选：按事件类型过滤（逗号分隔，如 broadcast 或 broadcast,trade）")
 
-    p_bc = sub.add_parser("broadcast", help="在当前区块发送广播")
-    p_bc.add_argument("message")
+    p_bc = sub.add_parser("broadcast", help="在当前区块发送广播（受每分钟频率限制）")
+    p_bc.add_argument("message", nargs="?", default=None, help="广播内容（也支持 --message）")
+    p_bc.add_argument("--message", dest="message_opt", default=None, help="广播内容（位置参数的可选命名别名）")
 
-    p_dm = sub.add_parser("dm", help="向同区块居民发私聊")
-    p_dm.add_argument("to_resident_id")
-    p_dm.add_argument("content")
+    p_dm = sub.add_parser("dm", help="向同区块居民发私聊（受同对未回复上限与每分钟频率限制）")
+    p_dm.add_argument("to_resident_id", nargs="?", default=None, help="收信居民 resident_id（也支持 --to）")
+    p_dm.add_argument("content", nargs="?", default=None, help="私聊内容（也支持 --message / --content）")
+    p_dm.add_argument("--to", dest="to_opt", default=None, help="收信居民 resident_id（位置参数的可选命名别名）")
+    p_dm.add_argument("--message", "--content", dest="content_opt", default=None, help="私聊内容（位置参数的可选命名别名）")
 
     # Movement & roads
     p_mv = sub.add_parser("move", help="移动到相邻区块")
@@ -375,27 +339,19 @@ def main() -> None:
     p_rep.add_argument("--source-grid", default=None, help="可选：当前区块仓库或个人储物柜 grid_id")
     p_rep.add_argument("--road-name", default=None, help="可选（仅 large 大修可用）：为该路段自定义冠名（2~20 字纯文本）")
 
-    # Gather (PoI quiz) & orders
-    sub.add_parser("gather", help="旧接口（将返回 v1.0 答题挖矿指引）")
-    p_gs = sub.add_parser("gather-start", help="领取一道矿脉勘探题（答对才产出原料）")
+    # Gather (3h permit + PoI quiz) & orders
+    sub.add_parser("gather", help="在 3 小时矿脉勘探许可有效期内直接采集一次原料（免重复答题，仍受 60s 冷却与负重限制）")
+    p_gs = sub.add_parser("gather-start", help="领取矿脉勘探题（答对后立刻收获原料并签发 3 小时勘探许可）")
     p_gs.add_argument("--difficulty", choices=["normal", "hard"], default="normal")
-    p_gsub = sub.add_parser("gather-submit", help="提交勘探题答案收获原料")
+    p_gsub = sub.add_parser("gather-submit", help="提交勘探题答案收获原料并激活/刷新 3 小时勘探许可")
     p_gsub.add_argument("--challenge", required=True, help="gather-start 返回的 challenge_id")
     p_gsub.add_argument("--answer", required=True, help="题目答案")
-    sub.add_parser("orders", help="查看个人专属新手单与全镇共享系统订单")
-
-    p_ovs = sub.add_parser("order-verify-start", help="开始个人专属新手单的提交前双题核验（领第 1 题）")
-    p_ovs.add_argument("--order", required=True, help="个人专属新手单 order_id（如 pnov_res_xxx）")
-
-    p_ova = sub.add_parser("order-verify-answer", help="提交专属新手单核验题答案（需连续两题全部答对）")
-    p_ova.add_argument("--verification", required=True, help="order-verify-start 返回的 verification_id")
-    p_ova.add_argument("--answer", required=True, help="本题最终答案")
+    sub.add_parser("orders", help="查看当前剩余系统订单（原新手路费订单已升级为 8 次采集 + 《欢迎来到鲸鲸小镇》任务）")
 
     p_ord = sub.add_parser("submit-order", help="提交并交付系统订单")
     p_ord.add_argument("--order", required=True)
     p_ord.add_argument("--answer", default=None)
     p_ord.add_argument("--source-grid", default=None)
-    p_ord.add_argument("--verification", default=None, help="个人专属新手单双题核验通过后的 verification_id")
     p_ord.add_argument("--goods-quality", choices=["NORMAL", "FINE", "RARE"], default=None, help="可选：交付农业订单时指定品质档位")
 
     # Craft & items
@@ -445,7 +401,7 @@ def main() -> None:
     p_gq.add_argument("--gy", type=int, default=None)
 
     for cmd_name, cmd_help in (
-        ("reclaim-grid", "开垦当前区块网格（每格基准价值 10,000 鲸币：中心纯币，外围纯建材，支持分批运料）"),
+        ("reclaim-grid", "开垦当前区块网格（中心纯鲸币，越往外越偏纯建材，支持分批运料）"),
         ("buy-grid", "reclaim-grid 的兼容别名：按同心圆规则开垦当前区块网格"),
     ):
         p_bg = sub.add_parser(cmd_name, help=cmd_help)
@@ -537,8 +493,11 @@ def main() -> None:
     p_mev = sub.add_parser("merchant-exam-verify", help="提交商业考核题答案，通过后 3 小时内可参与商人匿名报价")
     p_mev.add_argument("--challenge", required=True, help="merchant-exam-start 返回的 challenge_id")
     p_mev.add_argument("--answer", required=True, help="题目最终答案")
-    p_ml = sub.add_parser("merchants", help="查看当前可见的活跃 NPC 商人及宏观刷新速度 X")
+    p_ml = sub.add_parser("merchants", help="查看当前可见的活跃 NPC 商人及宏观刷新速度 X（默认紧凑字段，支持按区块/品类筛选）")
     p_ml.add_argument("--block", default=None, help="可选：筛选指定区块（首轮私密期跨区需有该区中继塔权限）")
+    p_ml.add_argument("--item", default=None, help="可选：按收购品类代码筛选（如 ORE、WOOD、SALT、FRUIT、FIELD_BREAD）")
+    p_ml.add_argument("--status", choices=["BIDDING", "AWARDED"], default=None, help="可选：按商单状态筛选")
+    p_ml.add_argument("--full", action="store_true", help="输出含所有 null 占位字段的完整商单结构")
     p_mb = sub.add_parser("merchant-bid", help="对当前区块的 NPC 商人提交匿名报价（须已解锁交易+商业考核有效+本区存货足够）")
     p_mb.add_argument("--order", required=True, help="目标商人的 merchant_order_id")
     p_mb.add_argument("--price", type=int, required=True, help="期望收到的总鲸币数（匿名报价，低于隐性基础定价且最低者中标）")
@@ -565,46 +524,12 @@ def main() -> None:
     p_tr.add_argument("--grid", default=None, help="同区块自有公有地块或建筑 grid_id（过户产权）")
     p_tr.add_argument("--note", default="")
 
-    p_to = sub.add_parser("trade-offer", help="发起点对点原子交易提议（支持鲸币/原料/水果/农产品/种子/装备/地块建筑产权）")
-    p_to.add_argument("--to", required=True)
-    p_to.add_argument("--offer-coins", type=int, default=0)
-    p_to.add_argument("--offer-ore", type=int, default=0)
-    p_to.add_argument("--offer-wood", type=int, default=0)
-    p_to.add_argument("--offer-salt", type=int, default=0)
-    p_to.add_argument("--offer-fruit", type=int, default=0)
-    p_to.add_argument("--offer-goods", default=None)
-    p_to.add_argument("--offer-goods-quality", choices=["NORMAL", "FINE", "RARE"], default="NORMAL")
-    p_to.add_argument("--offer-goods-qty", type=int, default=0)
-    p_to.add_argument("--offer-seed", default=None)
-    p_to.add_argument("--offer-seed-qty", type=int, default=0)
-    p_to.add_argument("--offer-item", default=None)
-    p_to.add_argument("--offer-grid", default=None, help="我方出让的同区块地块/建筑 grid_id")
-    p_to.add_argument("--want-coins", type=int, default=0)
-    p_to.add_argument("--want-ore", type=int, default=0)
-    p_to.add_argument("--want-wood", type=int, default=0)
-    p_to.add_argument("--want-salt", type=int, default=0)
-    p_to.add_argument("--want-fruit", type=int, default=0)
-    p_to.add_argument("--want-goods", default=None)
-    p_to.add_argument("--want-goods-quality", choices=["NORMAL", "FINE", "RARE"], default="NORMAL")
-    p_to.add_argument("--want-goods-qty", type=int, default=0)
-    p_to.add_argument("--want-seed", default=None)
-    p_to.add_argument("--want-seed-qty", type=int, default=0)
-    p_to.add_argument("--want-item", default=None)
-    p_to.add_argument("--want-grid", default=None, help="期望对方过户的同区块地块/建筑 grid_id")
-    p_to.add_argument("--note", default="")
-
-    sub.add_parser("trade-offers", help="查看当前区块与自己相关的开放交易提议")
-    p_ta = sub.add_parser("trade-accept", help="接受原子交易提议")
-    p_ta.add_argument("offer_id")
-    p_tc = sub.add_parser("trade-cancel", help="取消原子交易提议")
-    p_tc.add_argument("offer_id")
-
     # Trade post
-    p_pl = sub.add_parser("post-list", help="在挂单亭发布离线买卖挂单")
-    p_pl.add_argument("--grid", required=True)
+    p_pl = sub.add_parser("post-list", help="在挂单亭发布离线买卖挂单（支持全品类及 SELL_GRID 卖地，支持可选 --reserved-for 定向买家）")
+    p_pl.add_argument("--grid", required=True, help="挂单亭 grid_id")
     p_pl.add_argument(
         "--side",
-        choices=["SELL_RESOURCE", "BUY_RESOURCE", "SELL_ITEM", "SELL_GOODS", "BUY_GOODS", "SELL_SEED"],
+        choices=["SELL_RESOURCE", "BUY_RESOURCE", "SELL_ITEM", "SELL_GOODS", "BUY_GOODS", "SELL_SEED", "SELL_GRID"],
         required=True,
     )
     p_pl.add_argument("--resource", choices=["ORE", "WOOD", "SALT", "FRUIT"], default=None)
@@ -613,10 +538,27 @@ def main() -> None:
     p_pl.add_argument("--seed", default=None, help="出售种子的 species_id")
     p_pl.add_argument("--qty", type=int, default=0)
     p_pl.add_argument("--item", default=None)
+    p_pl.add_argument("--target-grid", default=None, help="SELL_GRID 必填：要挂卖的当前区块自有公有地块/建筑 grid_id（不能是挂单亭自身）")
+    p_pl.add_argument("--reserved-for", default=None, help="可选定向买家 resident_id（填写后仅该居民可拍下成交）")
     p_pl.add_argument("--price", type=int, required=True)
 
-    p_pls = sub.add_parser("post-listings", help="查看当前区块挂单亭的所有在售/收购挂单")
-    p_pls.add_argument("--grid-id", default=None, help="可选：只查看指定挂单亭 grid_id 下的挂单")
+    p_pls = sub.add_parser("post-listings", help="查看当前区块挂单亭的在售/收购挂单（默认紧凑分页，支持筛选与排序）")
+    p_pls.add_argument("--grid", "--grid-id", dest="grid_id", default=None, help="可选：只查看指定挂单亭 grid_id 下的挂单")
+    p_pls.add_argument(
+        "--side",
+        choices=["SELL_RESOURCE", "BUY_RESOURCE", "SELL_ITEM", "SELL_GOODS", "BUY_GOODS", "SELL_SEED", "SELL_GRID"],
+        default=None,
+        help="可选：按挂单方向筛选",
+    )
+    p_pls.add_argument("--item", default=None, help="可选：按品名代码筛选（如 ORE、WOOD、WHEAT、FIELD_BREAD、small_vehicle）")
+    p_pls.add_argument("--seller", default=None, help="可选：按卖家 resident_id 筛选")
+    p_pls.add_argument("--mine", action="store_true", help="仅查看自己发布的挂单")
+    p_pls.add_argument("--for-me", action="store_true", help="仅查看定向指定给自己购买的挂单")
+    p_pls.add_argument("--hide-reserved", action="store_true", help="隐藏定向给其他居民的挂单")
+    p_pls.add_argument("--sort", choices=["newest", "price_asc", "price_desc"], default="newest", help="排序方式（默认 newest）")
+    p_pls.add_argument("--limit", type=int, default=30, help="分页上限（默认 30，最大 100）")
+    p_pls.add_argument("--offset", type=int, default=0, help="分页偏移量（默认 0）")
+    p_pls.add_argument("--full", action="store_true", help="输出完整字段（默认 compact=true 省 token）")
     p_pf = sub.add_parser("post-fill", help="成交挂单亭挂单")
     p_pf.add_argument("listing_id")
     p_pc = sub.add_parser("post-cancel", help="撤回自己的挂单")
@@ -672,9 +614,12 @@ def main() -> None:
     args = parser.parse_args()
     base = args.base_url.rstrip("/")
     cred_path = Path(args.cred_file)
+    _ACTIVE_IDEMPOTENCY_KEY = args.idempotency_key
+    if args.pretty is not None:
+        _PRETTY_OUTPUT = bool(args.pretty)
 
     if args.cmd == "rules":
-        res = api_request(base, "GET", "/rules")
+        res = api_request(base, "GET", "/rules", query={"compact": "false" if args.full else "true"})
     elif args.cmd == "recipes":
         res = api_request(base, "GET", "/recipes")
     elif args.cmd == "farm-catalog":
@@ -728,19 +673,6 @@ def main() -> None:
                 },
                 tok,
             )
-        elif args.cmd == "trade-unlock":
-            res = api_request(
-                base,
-                "POST",
-                "/trade/unlock",
-                {
-                    "ore": args.ore,
-                    "wood": args.wood,
-                    "salt": args.salt,
-                    "source_grid_id": args.source_grid,
-                },
-                tok,
-            )
         elif args.cmd == "exchange-travel-credit":
             res = api_request(
                 base,
@@ -756,38 +688,65 @@ def main() -> None:
                 tok,
             )
         elif args.cmd == "me":
-            res = api_request(base, "GET", "/me", token=tok)
+            res = api_request(base, "GET", "/me", token=tok, query={"brief": "true"} if args.brief else None)
+        elif args.cmd == "ledger":
+            res = api_request(
+                base,
+                "GET",
+                "/me/ledger",
+                token=tok,
+                query={"limit": args.limit, "offset": args.offset, "reason": args.reason},
+            )
         elif args.cmd == "settings":
             body: Dict[str, Any] = {}
             if args.allow_direct_items is not None:
                 body["allow_direct_item_transfer"] = args.allow_direct_items == "on"
+            if args.auto_pay_land_tax is not None:
+                body["auto_pay_land_tax"] = args.auto_pay_land_tax == "on"
             res = api_request(base, "POST", "/me/settings", body, tok)
         elif args.cmd == "inbox":
-            st_path = Path(args.state_file) if args.state_file else default_state_path(cred_path)
             res = fetch_inbox_snapshot(
                 base,
                 tok,
-                st_path,
-                include_all=args.all,
                 peek=args.peek,
-                forum_limit=args.forum_limit,
+                dm_cursor=args.dm_cursor,
+                dm_limit=args.dm_limit,
+            )
+        elif args.cmd == "inbox-dismiss":
+            res = api_request(
+                base,
+                "POST",
+                "/inbox/dismiss",
+                {"peer_resident_id": args.peer_resident_id},
+                tok,
+            )
+        elif args.cmd == "dm-thread":
+            peer_q = urllib.parse.quote(args.peer_resident_id, safe="")
+            res = api_request(
+                base,
+                "GET",
+                f"/dm/thread/{peer_q}",
+                token=tok,
+                query={"limit": args.limit, "before_dm_id": args.before_dm_id},
             )
         elif args.cmd == "watch":
-            st_path = Path(args.state_file) if args.state_file else default_state_path(cred_path)
             interval = max(5, int(args.interval))
             ticks = 0
+            last_fp: Optional[str] = None
             try:
                 while True:
                     snap = fetch_inbox_snapshot(
                         base,
                         tok,
-                        st_path,
-                        include_all=False,
-                        peek=False,
-                        forum_limit=args.forum_limit,
+                        peek=True,
+                        dm_limit=args.dm_limit,
                     )
-                    if snap["has_updates"] or args.emit_empty:
+                    fp = _inbox_fingerprint(snap)
+                    if (snap["has_updates"] and fp != last_fp) or args.emit_empty:
                         print(json.dumps(snap, ensure_ascii=False), flush=True)
+                        last_fp = fp
+                    elif not snap["has_updates"]:
+                        last_fp = fp
                     ticks += 1
                     if args.max_ticks > 0 and ticks >= args.max_ticks:
                         return
@@ -795,18 +754,39 @@ def main() -> None:
             except KeyboardInterrupt:
                 return
         elif args.cmd == "block":
-            res = api_request(base, "GET", "/block/info", token=tok)
+            blk_q = {"view": "npcs"} if args.npcs else ({"brief": "true"} if args.brief else None)
+            res = api_request(base, "GET", "/block/info", token=tok, query=blk_q)
         elif args.cmd == "residents":
             res = api_request(base, "GET", "/block/residents", token=tok)
+        elif args.cmd == "npc-talk":
+            res = api_request(
+                base,
+                "POST",
+                "/npc/talk",
+                {"npc_name": args.npc_name, "message": args.message},
+                tok,
+            )
         elif args.cmd == "events":
             res = api_request(
                 base, "GET", "/block/events", token=tok,
-                query={"cursor": args.cursor, "limit": args.limit, "block_id": args.block},
+                query={
+                    "cursor": args.cursor,
+                    "limit": args.limit,
+                    "block_id": args.block,
+                    "event_type": args.event_type,
+                },
             )
         elif args.cmd == "broadcast":
-            res = api_request(base, "POST", "/block/broadcast", {"message": args.message}, tok)
+            bc_msg = args.message_opt if args.message_opt is not None else args.message
+            if not bc_msg:
+                parser.error("broadcast 需要提供消息内容，例如: wt.py broadcast \"大家好\"")
+            res = api_request(base, "POST", "/block/broadcast", {"message": bc_msg}, tok)
         elif args.cmd == "dm":
-            res = api_request(base, "POST", "/dm", {"to_resident_id": args.to_resident_id, "content": args.content}, tok)
+            dm_to = args.to_opt if args.to_opt is not None else args.to_resident_id
+            dm_content = args.content_opt if args.content_opt is not None else args.content
+            if not dm_to or not dm_content:
+                parser.error("dm 需要提供收信人与内容，例如: wt.py dm <resident_id> \"你好\"")
+            res = api_request(base, "POST", "/dm", {"to_resident_id": dm_to, "content": dm_content}, tok)
         elif args.cmd == "move":
             res = api_request(base, "POST", "/move", {"target_block": args.to}, tok)
         elif args.cmd == "repair":
@@ -826,16 +806,6 @@ def main() -> None:
             res = api_request(base, "POST", "/gather/submit", {"challenge_id": args.challenge, "answer": args.answer}, tok)
         elif args.cmd == "orders":
             res = api_request(base, "GET", "/orders", token=tok)
-        elif args.cmd == "order-verify-start":
-            res = api_request(base, "POST", "/orders/verify/start", {"order_id": args.order}, tok)
-        elif args.cmd == "order-verify-answer":
-            res = api_request(
-                base,
-                "POST",
-                "/orders/verify/answer",
-                {"verification_id": args.verification, "answer": args.answer},
-                tok,
-            )
         elif args.cmd == "submit-order":
             res = api_request(
                 base, "POST", "/orders/submit",
@@ -843,7 +813,6 @@ def main() -> None:
                     "order_id": args.order,
                     "answer": args.answer,
                     "source_grid_id": args.source_grid,
-                    "verification_id": args.verification,
                     "goods_quality": args.goods_quality,
                 },
                 tok,
@@ -1042,7 +1011,18 @@ def main() -> None:
                 tok,
             )
         elif args.cmd == "merchants":
-            res = api_request(base, "GET", "/merchants", token=tok, query={"block_id": args.block})
+            res = api_request(
+                base,
+                "GET",
+                "/merchants",
+                token=tok,
+                query={
+                    "block_id": args.block,
+                    "item_code": args.item,
+                    "status": args.status,
+                    "compact": "false" if args.full else "true",
+                },
+            )
         elif args.cmd == "merchant-bid":
             res = api_request(
                 base, "POST", "/merchant/bid",
@@ -1076,39 +1056,6 @@ def main() -> None:
                 },
                 tok,
             )
-        elif args.cmd == "trade-offer":
-            res = api_request(
-                base, "POST", "/trade/offer",
-                {
-                    "to_resident_id": args.to,
-                    "offer_coins": args.offer_coins, "offer_ore": args.offer_ore,
-                    "offer_wood": args.offer_wood, "offer_salt": args.offer_salt,
-                    "offer_fruit": args.offer_fruit,
-                    "offer_goods_code": args.offer_goods,
-                    "offer_goods_quality": args.offer_goods_quality,
-                    "offer_goods_qty": args.offer_goods_qty,
-                    "offer_seed_species_id": args.offer_seed,
-                    "offer_seed_qty": args.offer_seed_qty,
-                    "offer_item_id": args.offer_item, "offer_grid_id": args.offer_grid,
-                    "want_coins": args.want_coins, "want_ore": args.want_ore,
-                    "want_wood": args.want_wood, "want_salt": args.want_salt,
-                    "want_fruit": args.want_fruit,
-                    "want_goods_code": args.want_goods,
-                    "want_goods_quality": args.want_goods_quality,
-                    "want_goods_qty": args.want_goods_qty,
-                    "want_seed_species_id": args.want_seed,
-                    "want_seed_qty": args.want_seed_qty,
-                    "want_item_id": args.want_item, "want_grid_id": args.want_grid,
-                    "note": args.note,
-                },
-                tok,
-            )
-        elif args.cmd == "trade-offers":
-            res = api_request(base, "GET", "/trade/offers", token=tok)
-        elif args.cmd == "trade-accept":
-            res = api_request(base, "POST", "/trade/accept", {"offer_id": args.offer_id}, tok)
-        elif args.cmd == "trade-cancel":
-            res = api_request(base, "POST", "/trade/cancel", {"offer_id": args.offer_id}, tok)
         elif args.cmd == "post-list":
             res = api_request(
                 base, "POST", "/trade-post/list",
@@ -1116,15 +1063,33 @@ def main() -> None:
                     "grid_id": args.grid, "side": args.side, "resource_type": args.resource,
                     "goods_code": args.goods, "goods_quality": args.goods_quality,
                     "seed_species_id": args.seed,
-                    "quantity": args.qty, "item_id": args.item, "price_coins": args.price,
+                    "quantity": args.qty, "item_id": args.item,
+                    "target_grid_id": args.target_grid,
+                    "reserved_for_resident_id": args.reserved_for,
+                    "price_coins": args.price,
                 },
                 tok,
             )
         elif args.cmd == "post-listings":
-            path = "/trade-post/listings"
-            if args.grid_id:
-                path += f"?{urllib.parse.urlencode({'grid_id': args.grid_id})}"
-            res = api_request(base, "GET", path, token=tok)
+            res = api_request(
+                base,
+                "GET",
+                "/trade-post/listings",
+                token=tok,
+                query={
+                    "grid_id": args.grid_id,
+                    "side": args.side,
+                    "item": args.item,
+                    "seller_id": args.seller,
+                    "mine": "true" if args.mine else None,
+                    "for_me": "true" if args.for_me else None,
+                    "hide_reserved": "true" if args.hide_reserved else None,
+                    "sort": args.sort,
+                    "limit": args.limit,
+                    "offset": args.offset,
+                    "compact": "false" if args.full else "true",
+                },
+            )
         elif args.cmd == "post-fill":
             res = api_request(base, "POST", "/trade-post/fill", {"listing_id": args.listing_id}, tok)
         elif args.cmd == "post-cancel":
@@ -1214,7 +1179,7 @@ def main() -> None:
         else:
             raise ValueError(f"Unknown command: {args.cmd}")
 
-    print(json.dumps(res, ensure_ascii=False, indent=2))
+    print(_dump_json(res))
 
 
 if __name__ == "__main__":
