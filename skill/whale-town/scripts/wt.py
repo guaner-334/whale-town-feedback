@@ -327,20 +327,27 @@ def run_gather_loop(
     eat_dish: Optional[str] = None,
     eat_quality: str = "NORMAL",
     eat_source_grid: Optional[str] = None,
+    on_full: str = "stop",
+    deposit_grid: Optional[str] = None,
+    wait_poll_sec: float = 30.0,
     ignore_inbox: bool = False,
     sleep_fn: Callable[[float], None] = time.sleep,
     monotonic_fn: Callable[[], float] = time.monotonic,
 ) -> Dict[str, Any]:
     """Run repeated 3h-permit POST /gather iterations and exit cleanly on any interrupt.
 
-    Always stops on ``system_notice``, ``welcome_quest`` unlock, full inventory, expired permit,
-    low hunger (unless ``auto_eat`` succeeds), ``inbox_hint`` (unless ``ignore_inbox``),
-    or hitting ``max_runs`` / ``max_sec`` budget.
+    Priority order ensures ``--auto-eat`` executes *before* ``INVENTORY_FULL`` exits
+    (eating 1 carried food restores hunger and frees 1 weight). Optionally supports:
+    - ``deposit_grid``: auto-deposit gathered base resources into a same-block warehouse when full;
+    - ``on_full="wait"``: instead of exiting on full weight, poll ``GET /me`` / trigger ``--auto-eat``
+      until carry weight frees up (still honoring ``system_notice``, ``inbox_hint``, and ``max_sec``).
     """
     t0 = monotonic_fn()
     runs = 0
     total_gained = 0
     auto_eats = 0
+    auto_deposits = 0
+    total_deposited = 0
     last_block: Optional[str] = None
     last_resource: Optional[str] = None
     last_used_w: Optional[int] = None
@@ -350,9 +357,165 @@ def run_gather_loop(
     last_permit_rem: Optional[int] = None
     stop_reason = "MAX_RUNS_REACHED"
     extra: Dict[str, Any] = {}
+    full_mode = str(on_full or "stop").strip().lower()
+    if full_mode not in ("stop", "wait"):
+        full_mode = "stop"
+    poll_step = max(1.0, float(wait_poll_sec))
 
     def _elapsed() -> float:
         return max(0.0, monotonic_fn() - t0)
+
+    def _check_interrupts(payload: Dict[str, Any]) -> Optional[str]:
+        if payload.get("system_notice"):
+            extra["system_notice"] = payload["system_notice"]
+            return "SYSTEM_NOTICE"
+        if not ignore_inbox and payload.get("inbox_hint"):
+            extra["inbox_hint"] = payload["inbox_hint"]
+            return "INBOX_HINT"
+        return None
+
+    def _refresh_from_me() -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+        nonlocal last_block, last_used_w, last_max_w, last_hunger, last_gather_count, last_permit_rem
+        try:
+            me = client.get("/me")
+        except WtApiError as me_err:
+            extra["error"] = me_err.payload
+            return None, me_err.code
+        if me.get("current_block") is not None:
+            last_block = str(me["current_block"])
+        if me.get("hunger") is not None:
+            last_hunger = int(me["hunger"])
+        if me.get("gather_count") is not None:
+            last_gather_count = int(me["gather_count"])
+        gp = me.get("gather_permit") or {}
+        if isinstance(gp, dict) and gp.get("remaining_sec") is not None:
+            last_permit_rem = int(gp["remaining_sec"])
+        inv = me.get("inventory") or {}
+        if isinstance(inv, dict):
+            if inv.get("used_weight") is not None:
+                last_used_w = int(inv["used_weight"])
+            if inv.get("max_weight") is not None:
+                last_max_w = int(inv["max_weight"])
+        intr = _check_interrupts(me)
+        return me, intr
+
+    def _try_auto_eat() -> Optional[str]:
+        """Attempt auto-eat (up to 3 bites to handle picky-eater decay) when hunger < stop_hunger."""
+        nonlocal auto_eats, last_hunger, last_used_w
+        if last_hunger is None or last_hunger >= stop_hunger:
+            return None
+        if not auto_eat:
+            return "LOW_HUNGER"
+        for _ in range(3):
+            if last_hunger >= stop_hunger:
+                return None
+            prev_hunger = last_hunger
+            try:
+                eat_resp = client.post(
+                    "/eat",
+                    {
+                        "dish_code": eat_dish,
+                        "quality_tier": eat_quality,
+                        "quantity": 1,
+                        "source_grid_id": eat_source_grid,
+                    },
+                )
+                auto_eats += 1
+                if eat_resp.get("hunger_after") is not None:
+                    last_hunger = int(eat_resp["hunger_after"])
+                if eat_source_grid is None and last_used_w is not None:
+                    last_used_w = max(0, last_used_w - int(eat_resp.get("eaten") or 1))
+                intr = _check_interrupts(eat_resp)
+                if intr:
+                    return intr
+                if last_hunger <= prev_hunger:
+                    break
+            except WtApiError as eat_err:
+                extra["eat_error"] = eat_err.code
+                return "LOW_HUNGER"
+        if last_hunger < stop_hunger:
+            return "LOW_HUNGER"
+        return None
+
+    def _try_auto_deposit(me_snapshot: Optional[Dict[str, Any]] = None) -> Tuple[bool, Optional[str]]:
+        """Attempt to deposit carried base resources into deposit_grid. Returns (freed_space, stop_reason)."""
+        nonlocal auto_deposits, total_deposited, last_used_w
+        if not deposit_grid:
+            return False, None
+        me = me_snapshot
+        if me is None:
+            me, intr = _refresh_from_me()
+            if intr:
+                return False, intr
+            if me is None:
+                return False, None
+        inv = me.get("inventory") or {}
+        if not isinstance(inv, dict):
+            return False, None
+        keep_carried_fruit = bool(
+            auto_eat
+            and eat_source_grid is None
+            and (eat_dish is None or str(eat_dish).strip().upper() in ("", "FRUIT"))
+        )
+        dep_body: Dict[str, Any] = {"grid_id": deposit_grid}
+        dep_units = 0
+        target_keys = [last_resource] if last_resource in ("ORE", "WOOD", "SALT", "FRUIT") else ["ORE", "WOOD", "SALT", "FRUIT"]
+        for rkey in target_keys:
+            amt = int(inv.get(rkey) or 0)
+            if rkey == "FRUIT" and keep_carried_fruit and amt > 0:
+                amt = max(0, amt - 1)
+            if amt > 0:
+                dep_body[rkey.lower()] = amt
+                dep_units += amt
+        if dep_units <= 0 and target_keys != ["ORE", "WOOD", "SALT", "FRUIT"]:
+            for rkey in ("ORE", "WOOD", "SALT", "FRUIT"):
+                amt = int(inv.get(rkey) or 0)
+                if rkey == "FRUIT" and keep_carried_fruit and amt > 0:
+                    amt = max(0, amt - 1)
+                if amt > 0:
+                    dep_body[rkey.lower()] = amt
+                    dep_units += amt
+        if dep_units <= 0:
+            return False, None
+        try:
+            dep_resp = client.post("/warehouse/deposit", dep_body)
+        except WtApiError as dep_err:
+            extra["deposit_error"] = dep_err.code
+            return False, None
+        auto_deposits += 1
+        total_deposited += dep_units
+        if last_used_w is not None:
+            last_used_w = max(0, last_used_w - dep_units)
+        intr = _check_interrupts(dep_resp)
+        if intr:
+            return True, intr
+        return True, None
+
+    def _handle_full_wait_cycle() -> Optional[str]:
+        """Wait while full (when on_full=='wait'), polling /me and auto-eating until space frees or budget ends."""
+        while True:
+            rem_budget = (max_sec - _elapsed()) if max_sec > 0 else poll_step
+            if max_sec > 0 and rem_budget <= 0:
+                return "MAX_SEC_REACHED"
+            step_sleep = min(poll_step, rem_budget) if max_sec > 0 else poll_step
+            sleep_fn(step_sleep)
+            if max_sec > 0 and _elapsed() >= max_sec:
+                return "MAX_SEC_REACHED"
+            me, intr = _refresh_from_me()
+            if intr:
+                return intr
+            if last_hunger is not None and last_hunger < stop_hunger:
+                eat_stop = _try_auto_eat()
+                if eat_stop:
+                    return eat_stop
+            if last_used_w is not None and last_max_w is not None and last_used_w < last_max_w:
+                return None
+            if deposit_grid:
+                freed, dep_stop = _try_auto_deposit(me)
+                if dep_stop:
+                    return dep_stop
+                if freed and (last_used_w is None or last_max_w is None or last_used_w < last_max_w):
+                    return None
 
     while True:
         if max_runs > 0 and runs >= max_runs:
@@ -375,11 +538,37 @@ def run_gather_loop(
                 continue
             if err.code in ("GATHER_PERMIT_REQUIRED", "GATHER_PERMIT_EXPIRED"):
                 stop_reason = "PERMIT_EXPIRED"
-            elif err.code in ("INVENTORY_FULL", "OVERWEIGHT"):
+                break
+            if err.code in ("INVENTORY_FULL", "OVERWEIGHT"):
+                if auto_eat or deposit_grid or full_mode == "wait":
+                    me, intr = _refresh_from_me()
+                    if intr:
+                        stop_reason = intr
+                        break
+                    if last_hunger is not None and last_hunger < stop_hunger:
+                        eat_stop = _try_auto_eat()
+                        if eat_stop:
+                            stop_reason = eat_stop
+                            break
+                        if last_used_w is not None and last_max_w is not None and last_used_w < last_max_w:
+                            continue
+                    if deposit_grid:
+                        freed, dep_stop = _try_auto_deposit(me)
+                        if dep_stop:
+                            stop_reason = dep_stop
+                            break
+                        if freed and (last_used_w is None or last_max_w is None or last_used_w < last_max_w):
+                            continue
+                    if full_mode == "wait":
+                        wait_stop = _handle_full_wait_cycle()
+                        if wait_stop:
+                            stop_reason = wait_stop
+                            break
+                        continue
                 stop_reason = "INVENTORY_FULL"
-            else:
-                stop_reason = err.code
-                extra["error"] = err.payload
+                break
+            stop_reason = err.code
+            extra["error"] = err.payload
             break
 
         runs += 1
@@ -417,42 +606,29 @@ def run_gather_loop(
             extra["inbox_hint"] = resp["inbox_hint"]
             break
 
-        # Priority 4: Inventory full
-        if last_used_w is not None and last_max_w is not None and last_used_w >= last_max_w:
-            stop_reason = "INVENTORY_FULL"
-            break
-
-        # Priority 5: Low hunger check (with optional auto-eat)
+        # Priority 4: Low hunger check (with optional auto-eat BEFORE full-weight exit)
         if last_hunger is not None and last_hunger < stop_hunger:
-            if auto_eat:
-                try:
-                    eat_resp = client.post(
-                        "/eat",
-                        {
-                            "dish_code": eat_dish,
-                            "quality_tier": eat_quality,
-                            "quantity": 1,
-                            "source_grid_id": eat_source_grid,
-                        },
-                    )
-                    auto_eats += 1
-                    if eat_resp.get("hunger_after") is not None:
-                        last_hunger = int(eat_resp["hunger_after"])
-                    if eat_resp.get("system_notice"):
-                        stop_reason = "SYSTEM_NOTICE"
-                        extra["system_notice"] = eat_resp["system_notice"]
-                        break
-                    if not ignore_inbox and eat_resp.get("inbox_hint"):
-                        stop_reason = "INBOX_HINT"
-                        extra["inbox_hint"] = eat_resp["inbox_hint"]
-                        break
-                except WtApiError as eat_err:
-                    stop_reason = "LOW_HUNGER"
-                    extra["eat_error"] = eat_err.code
-                    break
-            if last_hunger < stop_hunger:
-                stop_reason = "LOW_HUNGER"
+            eat_stop = _try_auto_eat()
+            if eat_stop:
+                stop_reason = eat_stop
                 break
+
+        # Priority 5: Inventory full (optional auto-deposit or wait-for-space mode)
+        if last_used_w is not None and last_max_w is not None and last_used_w >= last_max_w:
+            if deposit_grid:
+                freed, dep_stop = _try_auto_deposit()
+                if dep_stop:
+                    stop_reason = dep_stop
+                    break
+            if last_used_w >= last_max_w:
+                if full_mode == "wait":
+                    wait_stop = _handle_full_wait_cycle()
+                    if wait_stop:
+                        stop_reason = wait_stop
+                        break
+                else:
+                    stop_reason = "INVENTORY_FULL"
+                    break
 
         # Priority 6: Reached run count limit
         if max_runs > 0 and runs >= max_runs:
@@ -476,6 +652,9 @@ def run_gather_loop(
         "auto_eats": auto_eats,
         "elapsed_sec": round(_elapsed(), 1),
     }
+    if auto_deposits > 0:
+        summary["auto_deposits"] = auto_deposits
+        summary["total_deposited"] = total_deposited
     if last_block is not None:
         summary["block_id"] = last_block
     if last_resource is not None:
@@ -612,6 +791,15 @@ def main() -> None:
         default=None,
         help="on=土地税每期到期后由系统从鲸币余额自动扣除已到期税款（不预缴，余额不足时能扣几期扣几期）；off=自行 pay-tax（默认）",
     )
+    p_vt = sub.add_parser(
+        "view-token",
+        help="生成/重置或吊销只读观战查询码（wt_view_...，仅用于网页/观战台查看自家角色状态，无写入权限、不泄露私聊）",
+    )
+    p_vt.add_argument(
+        "--revoke",
+        action="store_true",
+        help="吊销现有只读观战查询码（旧码立即失效）",
+    )
     p_inbox = sub.add_parser(
         "inbox",
         help="一次请求拉取所有发给我的消息（未读私聊、待回复会话、待交货行商中标、新转赠、我的帖子新回复）",
@@ -694,6 +882,17 @@ def main() -> None:
     p_gl.add_argument("--eat-dish", default=None, help="配合 --auto-eat：指定料理/鲜果代码（默认吃基础水果）")
     p_gl.add_argument("--eat-quality", choices=["NORMAL", "FINE", "RARE"], default="NORMAL", help="配合 --auto-eat：食用品质")
     p_gl.add_argument("--eat-source-grid", default=None, help="配合 --auto-eat：扣食仓库 grid_id")
+    p_gl.add_argument(
+        "--on-full",
+        choices=["stop", "wait"],
+        default="stop",
+        help="满负重策略：stop（默认立即退出）或 wait（挂机等待，定时查饱食并配合 --auto-eat 腾出负重后继续）",
+    )
+    p_gl.add_argument(
+        "--deposit-grid",
+        default=None,
+        help="可选：满负重时自动将随身采集的基础原料存入指定同区仓库 grid_id 后继续采集",
+    )
     p_gl.add_argument("--ignore-inbox", action="store_true", help="忽略 inbox_hint 继续采集（官方 system_notice 仍始终强制中断）")
     p_gs = sub.add_parser("gather-start", help="领取矿脉勘探题（答对后立刻收获原料并签发 3 小时勘探许可）")
     p_gs.add_argument("--difficulty", choices=["normal", "hard"], default="normal")
@@ -735,6 +934,26 @@ def main() -> None:
 
     p_uneq = sub.add_parser("unequip", help="卸下装备或脱下服饰")
     p_uneq.add_argument("slot", choices=["backpack", "vehicle", "farm_tool", "cookware", "outfit"])
+
+    p_rep = sub.add_parser("repair-item", help="使用橡胶 (RUBBER) 维修背包或载具：野外应急抢修 (patch) 或工坊大修 (overhaul)")
+    p_rep.add_argument("item_id", help="要维修的背包/载具 item_id（支持随身、已装备或当前区块抛锚残骸）")
+    p_rep.add_argument("--mode", choices=["patch", "overhaul"], required=True, help="patch=野外应急抢修(免工坊, +8耐久, 每轮限1次); overhaul=工坊大修(需工坊, 上限×0.7并补满, 最多3次)")
+    p_rep.add_argument("--workshop", default=None, help="mode=overhaul 时必填：当前区块可用 WORKSHOP 的 grid_id")
+    p_rep.add_argument("--source-grid", default=None, help="可选：当前区块有权限仓库 grid_id，用于补充扣除橡胶")
+
+    p_wr = sub.add_parser("wrecks", help="查看当前区块或本人跨区的抛锚残骸与临时货厢（12h 独占 / 12h 公开捡漏 / 24h 清场）")
+    p_wr.add_argument("--scope", choices=["block", "mine"], default="block")
+
+    p_ww = sub.add_parser("wreck-withdraw", help="从当前区块抛锚临时货厢取出物资或货物（只出不进；支持 --take-all 一键装满）")
+    p_ww.add_argument("--cache", required=True, help="临时货厢 cache_id（如 wrc_...）")
+    p_ww.add_argument("--take-all", action="store_true", help="按当前剩余随身负重一键尽量装满")
+    p_ww.add_argument("--ore", type=int, default=0)
+    p_ww.add_argument("--wood", type=int, default=0)
+    p_ww.add_argument("--salt", type=int, default=0)
+    p_ww.add_argument("--fruit", type=int, default=0)
+    p_ww.add_argument("--goods", default=None, help="可选：农产品/料理/材料代码")
+    p_ww.add_argument("--goods-quality", choices=["NORMAL", "FINE", "RARE"], default="NORMAL")
+    p_ww.add_argument("--goods-qty", type=int, default=0)
 
     # Warehouse
     for name in ("deposit", "withdraw"):
@@ -1242,6 +1461,9 @@ def main() -> None:
             if args.auto_pay_land_tax is not None:
                 body["auto_pay_land_tax"] = args.auto_pay_land_tax == "on"
             res = api_request(base, "POST", "/me/settings", body, tok)
+        elif args.cmd == "view-token":
+            act = "revoke" if args.revoke else "rotate"
+            res = api_request(base, "POST", "/me/view-token", {"action": act}, tok)
         elif args.cmd == "inbox":
             res = fetch_inbox_snapshot(
                 base,
@@ -1364,6 +1586,8 @@ def main() -> None:
                 eat_dish=args.eat_dish,
                 eat_quality=args.eat_quality,
                 eat_source_grid=args.eat_source_grid,
+                on_full=args.on_full,
+                deposit_grid=args.deposit_grid,
                 ignore_inbox=bool(args.ignore_inbox),
             )
         elif args.cmd == "gather-start":
@@ -1419,6 +1643,30 @@ def main() -> None:
             res = api_request(base, "POST", "/items/equip", {"item_id": args.item_id}, tok)
         elif args.cmd == "unequip":
             res = api_request(base, "POST", "/items/unequip", {"slot": args.slot}, tok)
+        elif args.cmd == "repair-item":
+            payload: Dict[str, Any] = {"item_id": args.item_id, "mode": args.mode}
+            if args.workshop:
+                payload["workshop_grid_id"] = args.workshop
+            if args.source_grid:
+                payload["source_grid_id"] = args.source_grid
+            res = api_request(base, "POST", "/items/repair", payload, tok)
+        elif args.cmd == "wrecks":
+            res = api_request(base, "GET", f"/wrecks?scope={urllib.parse.quote(args.scope)}", token=tok)
+        elif args.cmd == "wreck-withdraw":
+            payload = {"cache_id": args.cache, "take_all": bool(args.take_all)}
+            if not args.take_all:
+                payload.update(
+                    {
+                        "ore": args.ore,
+                        "wood": args.wood,
+                        "salt": args.salt,
+                        "fruit": args.fruit,
+                        "goods_code": args.goods,
+                        "goods_quality": args.goods_quality,
+                        "goods_qty": args.goods_qty,
+                    }
+                )
+            res = api_request(base, "POST", "/wreck/withdraw", payload, tok)
         elif args.cmd in ("deposit", "withdraw"):
             res = api_request(
                 base, "POST", f"/warehouse/{args.cmd}",
