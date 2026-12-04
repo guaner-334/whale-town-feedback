@@ -151,6 +151,7 @@ def run_cycle(
     api: ApiClient,
     execute: bool,
     hunger_threshold: int,
+    eat_qty: int,
     exclude_grids: set,
     prop_resources: List[str],
     log,
@@ -165,17 +166,19 @@ def run_cycle(
     whs = list_block_warehouses(me, cur_block, exclude_grids)
 
     # 1. Hunger safety check (explicit None check — never treats hunger=0 as 100!)
+    # v1.8 cooking update: repeat food within last 3 meals halves restore (25->12->6->3),
+    # so default eat_qty=1 avoids wasting fruit on diminishing returns.
     h = me.get("hunger")
     if h is not None and h < hunger_threshold:
-        src_pair = pick_resource_source(whs, ["FRUIT"], 2)
+        src_pair = pick_resource_source(whs, ["FRUIT"], eat_qty)
         if not src_pair:
-            log(f"WARN hunger={h} (<{hunger_threshold}) but no warehouse has >=2 FRUIT")
+            log(f"WARN hunger={h} (<{hunger_threshold}) but no warehouse has >={eat_qty} FRUIT")
         elif not execute:
-            log(f"DRY-RUN would AUTO-EAT 2 FRUIT from {src_pair[0]} (hunger={h})")
+            log(f"DRY-RUN would AUTO-EAT {eat_qty} FRUIT from {src_pair[0]} (hunger={h})")
         else:
-            ce, re_ = api.req("POST", "/eat", {"quantity": 2, "source_grid_id": src_pair[0]})
+            ce, re_ = api.req("POST", "/eat", {"quantity": eat_qty, "source_grid_id": src_pair[0]})
             if ce == 200:
-                log(f"AUTO-EAT 2 FRUIT from {src_pair[0]}: hunger {h} -> {re_.get('hunger_after')}")
+                log(f"AUTO-EAT {eat_qty} FRUIT from {src_pair[0]}: hunger {h} -> {re_.get('hunger_after')}")
             else:
                 log(f"WARN auto-eat failed: {ce} {re_}")
 
@@ -308,6 +311,7 @@ def main() -> None:
     ap.add_argument("--log-file", type=Path, default=None, help="Optional log file path")
     ap.add_argument("--exclude-grids", default="", help="Comma-separated grid_ids to NEVER touch (e.g. custody grids)")
     ap.add_argument("--hunger-eat", type=int, default=None, help="Auto-eat when hunger < N (default: 65)")
+    ap.add_argument("--eat-qty", type=int, default=None, help="FRUIT quantity per auto-eat (default: 1, v1.8 diminishing-return safe)")
     ap.add_argument("--propagate-resources", default=None, help="Comma-separated priority (default: FRUIT,ORE,WOOD,SALT)")
     ap.add_argument("--execute", action="store_true", help="ENABLE write actions (without this flag, strictly dry-run!)")
     ap.add_argument("--once", action="store_true", help="Run a single cycle and exit")
@@ -317,6 +321,7 @@ def main() -> None:
     base_url = args.base_url or cfg.get("base_url") or DEFAULT_BASE_URL
     cred_file = args.cred_file or Path(os.path.expanduser(cfg.get("cred_file") or str(DEFAULT_CRED_FILE)))
     hunger_eat = args.hunger_eat if args.hunger_eat is not None else int(cfg.get("hunger_eat_threshold", 65))
+    eat_qty = max(1, args.eat_qty if args.eat_qty is not None else int(cfg.get("hunger_eat_qty", 1)))
     exclude = set(cfg.get("exclude_grid_ids") or [])
     if args.exclude_grids:
         exclude |= {g.strip() for g in args.exclude_grids.split(",") if g.strip()}
@@ -333,7 +338,7 @@ def main() -> None:
     log(f"=== WhaleTown farm_bot.py started [{mode}] ===")
     while True:
         try:
-            sleep_sec = run_cycle(api, args.execute, hunger_eat, exclude, prop_res, log)
+            sleep_sec = run_cycle(api, args.execute, hunger_eat, eat_qty, exclude, prop_res, log)
         except Exception as e:
             log(f"EXCEPTION: {e}")
             sleep_sec = 20.0

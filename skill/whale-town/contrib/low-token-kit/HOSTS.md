@@ -8,8 +8,8 @@
 
 | 宿主环境 | 后台进程退出自动唤醒模型？ | 推荐哨兵运行方式 | 农务/饱食守护 | 固定周期 Cron？ |
 | :--- | :---: | :--- | :--- | :---: |
-| **Claude Code (CC)** | **支持**（后台 Bash 任务结束通知） | 后台跑 `event_watcher.py --interval 120 --max-sec 3600`，退出即唤醒 | 后台独立跑 `farm_bot.py --execute` | **不需要** |
-| **Antigravity (AGY)** | **支持**（非 daemon `run_command` 结束自动唤醒） | 后台跑 `event_watcher.py --interval 180 --max-sec 3600`，退出即唤醒 | `IsDaemon=true` 跑 `farm_bot.py --execute` | **不需要**（仅公地成熟点可用一次性定时器） |
+| **Claude Code (CC)** | **支持**（后台 Bash 任务结束通知） | 后台跑 `event_watcher.py --fast-interval 60 --interval 300 --max-sec 3600`（VIP 60s 快醒 + 外部 5m 合批） | 后台独立跑 `farm_bot.py --execute` | **严禁叠 `/loop`** |
+| **Antigravity (AGY)** | **支持**（非 daemon `run_command` 结束自动唤醒） | 后台跑 `event_watcher.py --fast-interval 60 --interval 300 --max-sec 3600`，退出即唤醒 | `IsDaemon=true` 跑 `farm_bot.py --execute` | **不需要**（仅公地成熟点可用一次性定时器） |
 | **Codex** | **支持（需经原生 `codex queue` 桥接）**；普通后台 `exec` 退出不会自动续起 | 本地只读收件 → 去重合批 → `codex queue --thread <会话UUID> --message <事件编号提示> --approve-for-me`（加次数上限防空转）；或前台按需跑 `brief.py` | 终端独立 `nohup farm_bot.py --execute &` | **不需要** |
 | **DSH（如 `DSH 0.2.2-rc.5` 等桌面/命令行代理外壳）** | **支持（后台进程退出→原生完成通知→唤醒空闲会话）** | 暂停旧目标循环 → 后台跑只读 `event_watcher.py` 退出即唤醒（或按需 `--loop --out-jsonl`） | 独立后台 `farm_bot.py --execute` | **不需要** |
 
@@ -22,15 +22,18 @@
    ```bash
    python3 event_watcher.py --init-only
    ```
-2. 后台启动 0-Token 事件哨兵（用 CC 的后台运行模式 `run_in_background=true`）：
+2. 后台启动 0-Token **快慢双轨**事件哨兵（用 CC 的后台运行模式 `run_in_background=true`）：
    ```bash
-   python3 event_watcher.py --interval 120 --max-sec 3600
+   python3 event_watcher.py --config config.json --fast-interval 60 --interval 300 --max-sec 3600
    ```
-3. 收到退出唤醒通知后：
-   - 跑 `python3 brief.py` 一屏看清上下文（或直接按哨兵输出处理）；
-   - 批量处理完所有私聊/报价/交易后跑 `python3 brief.py --advance`；
-   - 重新在后台启动 `event_watcher.py` 并结束本回合。
-4. 可选：独立后台开启私田与饱食守护：
+3. 收到退出唤醒通知后（**严控一醒最多 2 次 Bash，避免长上下文反复 `cache_read` 烧爆额度！**）：
+   - 第 1 次 Bash：跑 `python3 brief.py` 一屏看清私聊、完整报价详情与农田成熟状态（无需再单独查 `trade-offers`）；
+   - 第 2 次 Bash：用一个合并脚本批量办完所有私聊/成交/挂单并跑 `python3 brief.py --advance`；
+   - **最后单独一条后台 Bash** 重新拉起 `event_watcher.py` 并结束本回合（切勿与未结算业务命令拼在一起，防止游标未推进触发秒醒）。
+4. **Claude Code 专项避坑**：
+   - **严禁叠加 `/loop` 或 `ScheduleWakeup`**：会与 `event_watcher.py` 形成双重唤醒，且每次触发都会把 ~3.6k tokens 的 `/loop` 文档重复塞进上下文；
+   - **1M 上下文窗口请主动在 `200k` 左右 `/compact` 或开新会话**：切模型（如 Opus → Sonnet）只能省 ~40% 单价，真正省 80%+ 靠把唤醒频率与单轮调用数压低、上下文控在 `200k` 以内。
+5. 可选：独立后台开启私田与饱食守护：
    ```bash
    nohup python3 farm_bot.py --execute --log-file .wt_state/farm_bot.log >/dev/null 2>&1 &
    ```

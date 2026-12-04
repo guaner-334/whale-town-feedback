@@ -33,6 +33,38 @@ DEFAULT_NOISE = (
     "降生「",
     "正式开启交易与挂单权限",
 )
+RES_LABELS = {"coins": "c", "ore": "ORE", "wood": "WOOD", "salt": "SALT", "fruit": "FRUIT"}
+
+
+def fmt_offer_side(o: Dict[str, Any], prefix: str) -> str:
+    parts: List[str] = []
+    used = set()
+    for k, label in RES_LABELS.items():
+        fk = prefix + k
+        v = o.get(fk)
+        if v:
+            parts.append(f"{v}{label}")
+            used.add(fk)
+    gc = o.get(prefix + "goods_code")
+    gq = o.get(prefix + "goods_qty")
+    if gc or gq:
+        qual = o.get(prefix + "goods_quality") or o.get(prefix + "goods_min_quality") or ""
+        parts.append(f"{gq or 1}x{gc}{('(' + str(qual) + ')') if qual else ''}")
+        used.update({prefix + "goods_code", prefix + "goods_qty", prefix + "goods_quality", prefix + "goods_min_quality"})
+    sp = o.get(prefix + "seed_species_id")
+    sq = o.get(prefix + "seed_qty")
+    if sp or sq:
+        parts.append(f"SEED:{sq or 1}x{sp}")
+        used.update({prefix + "seed_species_id", prefix + "seed_qty"})
+    for extra in ("item_id", "grid_id"):
+        fk = prefix + extra
+        if o.get(fk):
+            parts.append(f"{extra}={o[fk]}")
+            used.add(fk)
+    for k, v in o.items():
+        if k.startswith(prefix) and k not in used and v not in (None, 0, "", False):
+            parts.append(f"{k[len(prefix):]}={v}")
+    return "+".join(parts) if parts else "NONE"
 
 
 def atomic_write_json(path: Path, data: Any) -> None:
@@ -154,11 +186,31 @@ def main() -> None:
         for item in (me.get("equipped") or {}).values()
         if isinstance(item, dict)
     )
+    max_h = me.get("max_hunger")
+    h_str = f"{me.get('hunger')}/{max_h}" if max_h else f"{me.get('hunger')}"
     print(
         f"[{here}] {me.get('nickname')} | coins={me.get('coins')} tc={me.get('travel_credit')} "
-        f"hunger={me.get('hunger')} wt={inv.get('used_weight')}/{inv.get('max_weight')} "
+        f"hunger={h_str} wt={inv.get('used_weight')}/{inv.get('max_weight')} "
         f"O/W/S/F={inv.get('ORE',0)}/{inv.get('WOOD',0)}/{inv.get('SALT',0)}/{inv.get('FRUIT',0)} {eq}".strip()
     )
+
+    plots = me.get("farm_plots") or []
+    if plots:
+        ready_p, grow_p = [], []
+        for p in plots:
+            pid = p.get("plot_id")
+            cname = p.get("crop_name") or p.get("crop_code") or "?"
+            rem = p.get("remaining_sec")
+            if p.get("status") != "GROWING" or (rem is not None and rem <= 0):
+                ready_p.append(f"{pid}({cname})")
+            else:
+                grow_p.append(f"{pid}({cname},{int((rem or 0) // 60)}m)")
+        segs = []
+        if ready_p:
+            segs.append("READY:" + ",".join(ready_p))
+        if grow_p:
+            segs.append("GROW:" + ",".join(grow_p))
+        print("PLOTS: " + " | ".join(segs))
 
     st = load_json(state_file, {"last_dm_id": 0, "last_ev_id": 0, "block_cursors": {}, "seen_post_ids": []})
     new_last_dm = int(st.get("last_dm_id", 0))
@@ -182,16 +234,26 @@ def main() -> None:
         print(f"DM{star}[#{mid}] {m.get('from_nickname')}({m.get('from_resident_id')}): {m.get('content')}")
         new_last_dm = max(new_last_dm, mid)
 
-    # 2. Pending OPEN incoming trade offers
+    # 2. Pending OPEN incoming trade offers (full compact terms + presence tag)
     _, off_res = api_get(base_url, token, "/trade/offers")
     open_in = [
         o for o in (off_res.get("offers") or [])
         if o.get("status") == "OPEN" and o.get("to_resident_id") == my_id
     ]
     if open_in:
+        _, res_here = api_get(base_url, token, "/residents")
+        here_map = {r.get("resident_id"): r.get("nickname") for r in (res_here.get("residents") or [])}
         print(f"OPEN_OFFERS ({len(open_in)}):")
         for o in open_in:
-            print(f"  - {o.get('offer_id')} from={o.get('from_resident_id')} note={o.get('note')}")
+            fid = str(o.get("from_resident_id") or "")
+            star = "★" if fid in vip_ids else ""
+            nick = o.get("from_nickname") or here_map.get(fid) or fid
+            loc = "here" if fid in here_map else "remote"
+            note = str(o.get("note") or "").replace("\n", " ")[:90]
+            print(
+                f"  - {o.get('offer_id')} {star}{nick}({fid})[{loc}] "
+                f"give:{fmt_offer_side(o, 'offer_')} want:{fmt_offer_side(o, 'want_')} note:{note}"
+            )
 
     # 3. Active NPC Merchants + macro velocity
     _, mrc_res = api_get(base_url, token, "/merchants")
