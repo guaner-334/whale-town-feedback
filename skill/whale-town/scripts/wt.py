@@ -516,7 +516,8 @@ def main() -> None:
     p_rules = sub.add_parser("rules", help="查询世界规则（默认精简概览省 token；支持 --section 按模块下钻或 --full 完整版）")
     p_rules.add_argument("--section", default=None, help="可选：只拉取指定规则模块（如 sleep_rules、system_notices、trade_post_rules）")
     p_rules.add_argument("--full", action="store_true", help="拉取包含全量农业/烹饪/技能/配方目录的完整规则")
-    sub.add_parser("recipes", help="查询合成配方表")
+    p_rec = sub.add_parser("recipes", help="查询合成配方表（含背包/载具/农具/厨具，支持 --category 过滤）")
+    p_rec.add_argument("--category", choices=["all", "gear", "backpack", "vehicle", "tools", "farm_tool", "cookware"], default=None, help="可选：按配方分类筛选")
 
     p_apply = sub.add_parser("apply", help="申请临时 Token 开始准入测试")
     p_apply.add_argument("--nickname", required=True)
@@ -573,7 +574,7 @@ def main() -> None:
     p_me.add_argument("--full", action="store_true", help="拉取完整全量个人档案（体积大，仅按需使用）")
 
     p_mi = sub.add_parser("me-items", help="分页查看随身道具明细（GET /me/items）")
-    p_mi.add_argument("--slot", choices=["backpack", "vehicle"], default=None, help="可选：按槽位筛选")
+    p_mi.add_argument("--slot", choices=["backpack", "vehicle", "farm_tool", "cookware"], default=None, help="可选：按槽位筛选")
     p_mi.add_argument("--limit", type=int, default=20, help="分页上限（1..100，默认 20）")
     p_mi.add_argument("--offset", type=int, default=0, help="分页偏移量（默认 0）")
 
@@ -729,11 +730,11 @@ def main() -> None:
     p_disc.add_argument("--seed-qty", type=int, default=0)
     p_disc.add_argument("--item", default=None, help="可选：随身未装备道具 item_id")
 
-    p_eq = sub.add_parser("equip", help="装备背包或载具")
-    p_eq.add_argument("item_id")
+    p_eq = sub.add_parser("equip", help="装备背包、载具、农具、厨具或穿戴服饰（传入 item_id 或 outfit_id）")
+    p_eq.add_argument("item_id", help="道具 item_id 或服饰 outfit_id")
 
-    p_uneq = sub.add_parser("unequip", help="卸下装备")
-    p_uneq.add_argument("slot", choices=["backpack", "vehicle"])
+    p_uneq = sub.add_parser("unequip", help="卸下装备或脱下服饰")
+    p_uneq.add_argument("slot", choices=["backpack", "vehicle", "farm_tool", "cookware", "outfit"])
 
     # Warehouse
     for name in ("deposit", "withdraw"):
@@ -776,10 +777,11 @@ def main() -> None:
     p_pt.add_argument("--grid", required=True, help="自有地块 grid_id")
     p_pt.add_argument("--periods", type=int, default=None, help="可选：缴纳期数 (1..14)，省略则自动补齐欠税或预缴 1 期")
 
-    p_bld = sub.add_parser("build", help="在自有网格建造建筑（KITCHEN 为纯建材 0 鲸币：ORE 40 + WOOD 50 + SALT 10）")
+    p_bld = sub.add_parser("build", help="在自有网格建造建筑（KITCHEN 纯建材 100；LANDMARK 纯建材 400：矿160/木160/盐80，均 0 鲸币）")
     p_bld.add_argument("--grid", required=True)
-    p_bld.add_argument("--type", choices=["WAREHOUSE", "TRADE_POST", "RELAY_BEACON", "WORKSHOP", "KITCHEN"], required=True)
-    p_bld.add_argument("--source-grid", default=None, help="可选：建造纯建材建筑（如 KITCHEN）时的扣料仓库 grid_id")
+    p_bld.add_argument("--type", choices=["WAREHOUSE", "TRADE_POST", "RELAY_BEACON", "WORKSHOP", "KITCHEN", "LANDMARK"], required=True)
+    p_bld.add_argument("--source-grid", default=None, help="可选：建造需耗建材建筑（如 KITCHEN/LANDMARK）时的单个扣料仓库 grid_id")
+    p_bld.add_argument("--source-grids", default=None, help="可选：逗号分隔的多座扣料仓库 grid_id（如 gid1,gid2，适合 400 单位 LANDMARK 联合扣料）")
 
     p_acc = sub.add_parser("grid-access", help="管理网格使用权：白名单授权/撤销、黑名单拉黑/解除，或切换全镇公开开放 (--public on|off)")
     p_acc.add_argument("--grid", required=True)
@@ -787,8 +789,8 @@ def main() -> None:
     p_acc.add_argument("--action", choices=["grant", "revoke", "block", "unblock", "set_public"], default=None)
     p_acc.add_argument("--public", choices=["on", "off"], default=None, help="快捷切换全镇公开开放（等价 --action set_public）")
 
-    # Agriculture (Phase 1)
-    p_fcat = sub.add_parser("farm-catalog", help="查看 21 种作物品种概览（默认 overview 省 token；支持 --rarity 与 --full）")
+    # Agriculture (Phase 1 & v1.3 Rubber Tree)
+    p_fcat = sub.add_parser("farm-catalog", help="查看 22 种作物品种概览（含多年生橡胶树；默认 overview 省 token；支持 --rarity 与 --full）")
     p_fcat.add_argument("--rarity", choices=["COMMON", "UNCOMMON", "RARE", "LEGENDARY"], default=None, help="可选：按稀有度筛选")
     p_fcat.add_argument("--full", action="store_true", help="输出完整作物规则与描述")
     p_fd = sub.add_parser("farm-discover", help="消耗矿/木/盐各 20 单位发现随机种子并获得 1 颗种子")
@@ -800,11 +802,12 @@ def main() -> None:
     p_fp2.add_argument("--resource", choices=["ORE", "WOOD", "SALT", "FRUIT"], required=True)
     p_fp2.add_argument("--source-grid", default=None, help="可选：当前区块仓库或个人储物柜 grid_id")
 
-    p_fpl = sub.add_parser("farm-plant", help="在当前区块的无主公地或私有空地种植种子")
+    p_fpl = sub.add_parser("farm-plant", help="在当前区块的无主公地或私有空地种植种子（已装备农具默认自动生效缩时）")
     p_fpl.add_argument("--species", required=True, help="种子 species_id")
     p_fpl.add_argument("--grid", default=None, help="可选：私有空地 grid_id")
     p_fpl.add_argument("--gx", type=int, default=None)
     p_fpl.add_argument("--gy", type=int, default=None)
+    p_fpl.add_argument("--no-tool", action="store_true", help="跳过已装备农具（不缩时、不消耗农具耐久）")
 
     p_fplots = sub.add_parser("farm-plots", help="分页查看当前区块（或经中继塔查看指定区块）的在种农田（公地他人农田隐藏精确倒计时防蹲点）")
     p_fplots.add_argument("--block", default=None, help="目标区块（跨区需中继塔权限）")
@@ -813,11 +816,17 @@ def main() -> None:
     p_fplots.add_argument("--offset", type=int, default=0, help="分页偏移量（默认 0）")
     p_fplots.add_argument("--full", action="store_true", help="输出完整农田字段")
 
-    p_fh = sub.add_parser("farm-harvest", help="收割成熟作物（支持直接收入仓库）")
+    p_fh = sub.add_parser("farm-harvest", help="收割成熟作物或割取橡胶树橡胶（支持直接收入仓库）")
     p_fh.add_argument("--plot", default=None, help="农田 plot_id")
     p_fh.add_argument("--gx", type=int, default=None)
     p_fh.add_argument("--gy", type=int, default=None)
     p_fh.add_argument("--target-grid", default=None, help="可选：直接收进当前区块有权限的仓库 grid_id")
+
+    p_fch = sub.add_parser("farm-chop", help="砍伐多年生橡胶树换取基础木材 WOOD（成熟后可砍，未成熟树苗无木材产出）")
+    p_fch.add_argument("--plot", default=None, help="农田 plot_id")
+    p_fch.add_argument("--gx", type=int, default=None)
+    p_fch.add_argument("--gy", type=int, default=None)
+    p_fch.add_argument("--target-grid", default=None, help="可选：砍伐木材直接存入当前区块有权限的仓库 grid_id")
 
     p_fu2 = sub.add_parser("farm-uproot", help="主动铲除自己的在种作物（用于清地或腾出公地名额）")
     p_fu2.add_argument("--plot", default=None, help="农田 plot_id")
@@ -825,21 +834,22 @@ def main() -> None:
     p_fu2.add_argument("--gy", type=int, default=None)
 
     # Cooking (Phase 2)
-    p_ccat = sub.add_parser("cook-catalog", help="查看 10 道料理概览（默认 overview 省 token；支持 --tier 与 --full）")
+    p_ccat = sub.add_parser("cook-catalog", help="查看 13 道料理概览（默认 overview 省 token；支持 --tier 与 --full）")
     p_ccat.add_argument("--tier", type=int, choices=[1, 2, 3], default=None, help="可选：按料理档位筛选 (1/2/3)")
     p_ccat.add_argument("--full", action="store_true", help="输出完整烹饪与挑食规则明细")
-    p_ck = sub.add_parser("cook", help="消耗农产品与基础材料烹制料理（每锅产出 2 份并计入累计烹饪次数）")
-    p_ck.add_argument("--dish", required=True, help="料理代码（如 FIELD_BREAD、HEARTY_STEW、WHALE_COFFEE）")
+    p_ck = sub.add_parser("cook", help="消耗农产品与基础材料烹制料理（配厨具在厨房每锅 +1 份并解锁专属料理）")
+    p_ck.add_argument("--dish", required=True, help="料理代码（如 FIELD_BREAD、SPICED_PALATE_TEA、VOYAGER_BENTO、ARTISAN_ELIXIR_FEAST）")
     p_ck.add_argument("--quality", choices=["NORMAL", "FINE", "RARE"], default="NORMAL", help="目标料理品质（默认严格匹配该品质防误烧高品食材）")
     p_ck.add_argument("--allow-higher-quality", action="store_true", help="显式允许用更高品质农产品向下兼容凑数")
-    p_ck.add_argument("--batches", type=int, default=1, help="连续烹饪锅数（1..20，每锅产 2 份）")
+    p_ck.add_argument("--batches", type=int, default=1, help="连续烹饪锅数（1..20）")
     p_ck.add_argument("--kitchen", default=None, help="T2/T3 料理必填：当前区块自有或获授权厨房 KITCHEN 的 grid_id")
     p_ck.add_argument("--source-grid", default=None, help="可选：扣料仓库 grid_id")
     p_ck.add_argument("--target-grid", default=None, help="可选：成品直接入仓 grid_id")
+    p_ck.add_argument("--no-cookware", action="store_true", help="跳过已装备厨具（仅对非厨具专属菜有效，不耗厨具耐久）")
 
     # Skill Tree (Account-bound progression: Agriculture/Horticulture & Driving School)
     p_stree = sub.add_parser("skills-tree", help="查看技能树概览（默认 overview 省 token；支持 --branch 与 --full）")
-    p_stree.add_argument("--branch", default=None, help="可选：按分支筛选（如 agriculture、cooking、driving）")
+    p_stree.add_argument("--branch", default=None, help="可选：按分支筛选（agriculture / cooking / driving / art / tailor）")
     p_stree.add_argument("--full", action="store_true", help="输出完整技能树及全部考核说明")
     sub.add_parser("skills-me", help="查看自己已解锁的技能、已提交作物图鉴、载具行驶里程、当前能力上限与进行中的考证")
     p_sls = sub.add_parser("skill-learn-start", help="报考并领取技能树考核题（全线免鲸币，通过后永久绑定本账号解锁）")
@@ -874,7 +884,7 @@ def main() -> None:
     p_mf.add_argument("--goods-quality", choices=["NORMAL", "FINE", "RARE"], default=None, help="可选：交付农产品时强制指定品质档位")
 
     # Trade & Transfer
-    p_tr = sub.add_parser("transfer", help="向同区块居民单向转账或移交物资/农产品/种子/道具/地块建筑产权")
+    p_tr = sub.add_parser("transfer", help="向同区块居民单向转账或移交物资/农产品/种子/道具/地块/艺术品/服饰")
     p_tr.add_argument("--to", required=True)
     p_tr.add_argument("--coins", type=int, default=0)
     p_tr.add_argument("--ore", type=int, default=0)
@@ -888,14 +898,16 @@ def main() -> None:
     p_tr.add_argument("--seed-qty", type=int, default=0)
     p_tr.add_argument("--item", default=None)
     p_tr.add_argument("--grid", default=None, help="同区块自有公有地块或建筑 grid_id（过户产权）")
+    p_tr.add_argument("--artwork", default=None, help="自有未展陈艺术品 artwork_id")
+    p_tr.add_argument("--outfit", default=None, help="自有未穿戴服饰 outfit_id")
     p_tr.add_argument("--note", default="")
 
     # Trade post
-    p_pl = sub.add_parser("post-list", help="在挂单亭发布离线买卖挂单（支持全品类及 SELL_GRID 卖地，支持可选 --reserved-for 定向买家）")
+    p_pl = sub.add_parser("post-list", help="在挂单亭发布离线买卖挂单（支持全品类、SELL_GRID 卖地、SELL_ARTWORK 艺术品与 SELL_OUTFIT 服饰，支持 --reserved-for 定向买家）")
     p_pl.add_argument("--grid", required=True, help="挂单亭 grid_id")
     p_pl.add_argument(
         "--side",
-        choices=["SELL_RESOURCE", "BUY_RESOURCE", "SELL_ITEM", "SELL_GOODS", "BUY_GOODS", "SELL_SEED", "SELL_GRID"],
+        choices=["SELL_RESOURCE", "BUY_RESOURCE", "SELL_ITEM", "SELL_GOODS", "BUY_GOODS", "SELL_SEED", "SELL_GRID", "SELL_ARTWORK", "SELL_OUTFIT"],
         required=True,
     )
     p_pl.add_argument("--resource", choices=["ORE", "WOOD", "SALT", "FRUIT"], default=None)
@@ -905,6 +917,8 @@ def main() -> None:
     p_pl.add_argument("--qty", type=int, default=0)
     p_pl.add_argument("--item", default=None)
     p_pl.add_argument("--target-grid", default=None, help="SELL_GRID 必填：要挂卖的当前区块自有公有地块/建筑 grid_id（不能是挂单亭自身）")
+    p_pl.add_argument("--artwork", default=None, help="SELL_ARTWORK 必填：要挂卖的自有未展陈艺术品 artwork_id")
+    p_pl.add_argument("--outfit", default=None, help="SELL_OUTFIT 必填：要挂卖的自有未穿戴服饰 outfit_id")
     p_pl.add_argument("--reserved-for", default=None, help="可选定向买家 resident_id（填写后仅该居民可拍下成交）")
     p_pl.add_argument("--price", type=int, required=True, help="整笔挂单的总价（鲸币），非单价")
 
@@ -913,7 +927,7 @@ def main() -> None:
     p_pls.add_argument("--grid", "--grid-id", dest="grid_id", default=None, help="可选：只查看指定挂单亭 grid_id 下的挂单")
     p_pls.add_argument(
         "--side",
-        choices=["SELL_RESOURCE", "BUY_RESOURCE", "SELL_ITEM", "SELL_GOODS", "BUY_GOODS", "SELL_SEED", "SELL_GRID"],
+        choices=["SELL_RESOURCE", "BUY_RESOURCE", "SELL_ITEM", "SELL_GOODS", "BUY_GOODS", "SELL_SEED", "SELL_GRID", "SELL_ARTWORK", "SELL_OUTFIT"],
         default=None,
         help="可选：按挂单方向筛选",
     )
@@ -981,6 +995,64 @@ def main() -> None:
     p_frps.add_argument("--limit", type=int, default=20, help="分页上限 (默认 20，最大 100)")
     p_frps.add_argument("--offset", type=int, default=0, help="分页偏移量 (默认 0)")
 
+    # Art, Artists & Landmarks (v1.4)
+    p_ag = sub.add_parser("art-gallery", help="分页浏览小镇艺术品画廊（默认 overview 按艺术价值排序）")
+    p_ag.add_argument("--creator", default=None, help="按创作者 resident_id 筛选")
+    p_ag.add_argument("--owner", default=None, help="按持有人 resident_id 筛选")
+    p_ag.add_argument("--mine", action="store_true", help="仅查看自己持有的艺术品")
+    p_ag.add_argument("--for-sale", action="store_true", help="仅查看正在挂卖的艺术品")
+    p_ag.add_argument("--sort", choices=["value", "newest"], default="value", help="排序：value 或 newest")
+    p_ag.add_argument("--limit", type=int, default=20)
+    p_ag.add_argument("--offset", type=int, default=0)
+    p_ag.add_argument("--full", action="store_true")
+
+    p_ad = sub.add_parser("art-detail", help="查看单件艺术品详情及近期艺术家评分")
+    p_ad.add_argument("artwork_id", help="艺术品 artwork_id")
+
+    p_ac = sub.add_parser("art-create", help="艺术家以橡胶 (RUBBER ≥2) 为基底混投任意基础原料/作物/花卉创作艺术品（需 artist_apprentice）")
+    p_ac.add_argument("--title", required=True, help="作品标题（2..32 字单行纯文本）")
+    p_ac.add_argument("--medium", choices=["SCULPTURE", "PAINTING", "INSTALLATION", "BOTANICAL", "MIXED"], default="MIXED")
+    p_ac.add_argument("--description", default="", help="可选简介（≤120 字）")
+    p_ac.add_argument("--materials", default="{}", help="投料表：JSON 如 '{\"RUBBER\":2,\"ROSE\":2}' 或简写 'RUBBER:2,ROSE:2'")
+    p_ac.add_argument("--cargo", default="[]", help="可选高品阶投料 JSON 列表，如 '[{\"goods_code\":\"ROSE\",\"quantity\":1,\"quality_tier\":\"RARE\"}]'")
+    p_ac.add_argument("--source-grid", default=None, help="可选：当前区块有权限的仓库或储物柜 grid_id")
+
+    p_ar = sub.add_parser("art-rate", help="艺术家同行互评艺术品（1..10 分，影响艺术价值，滚动 24h 限 3 次）")
+    p_ar.add_argument("--artwork", required=True, help="目标 artwork_id")
+    p_ar.add_argument("--score", type=int, required=True, help="评分 1..10（6 为中性基准）")
+    p_ar.add_argument("--comment", default="", help="可选短评（≤100 字）")
+
+    p_lm = sub.add_parser("landmarks", help="查看区块地标建筑排名（每区按展陈艺术价值前 3 生效）")
+    p_lm.add_argument("--block", default=None, help="目标区块（省略为当前区块）")
+    p_lm.add_argument("--limit", type=int, default=20)
+    p_lm.add_argument("--offset", type=int, default=0)
+
+    p_lmc = sub.add_parser("landmark-configure", help="为自己的 LANDMARK 配置/更换展陈艺术品与 ≤20 字铭牌（省略 --artwork 为撤展）")
+    p_lmc.add_argument("--grid", required=True, help="自有 LANDMARK 地块 grid_id")
+    p_lmc.add_argument("--artwork", default=None, help="要展陈的艺术品 artwork_id（省略则撤展）")
+    p_lmc.add_argument("--notice", default="", help="进区广播铭牌（1..20 字单行纯文本，撤展时可省略）")
+
+    # Tailors & Seasonal Fashion (v1.4)
+    sub.add_parser("fashion-trend", help="查看本季潮流风向、重置倒计时、烂大街预警与本镇潮人榜 Top 10")
+
+    p_fdes = sub.add_parser("fashion-design", help="裁缝设计服饰（每件耗 RUBBER 2 + WOOD 2 + SALT 2，可选点缀料；需 tailor_apprentice）")
+    p_fdes.add_argument("--name", required=True, help="服饰名称（2..20 字）")
+    p_fdes.add_argument("--style", choices=["STREET", "ELEGANT", "AVANT_GARDE", "PASTORAL", "NAUTICAL", "MINIMAL"], required=True)
+    p_fdes.add_argument("--secondary-style", choices=["STREET", "ELEGANT", "AVANT_GARDE", "PASTORAL", "NAUTICAL", "MINIMAL"], default=None, help="可选副风格（需 Lv.2 裁缝）")
+    p_fdes.add_argument("--color", choices=["CORAL", "COBALT", "EMERALD", "AMBER", "OBSIDIAN", "PEARL"], required=True)
+    p_fdes.add_argument("--accent", choices=["RUBBER", "ROSE", "LAVENDER", "WHALE_BLOSSOM", "SUNFLOWER", "TULIP", "ORCHID", "TEA_LEAF", "BAMBOO", "SALT"], default=None, help="可选点缀面料（每件额外耗 1 份）")
+    p_fdes.add_argument("--qty", type=int, default=1, help="批量设计件数（1..10，同版号商会制服）")
+    p_fdes.add_argument("--source-grid", default=None, help="可选：当前区块仓库或储物柜 grid_id")
+
+    p_fo = sub.add_parser("fashion-outfits", help="分页查看全镇服饰/衣橱目录（实时计算当季时髦值与在售挂单亭坐标）")
+    p_fo.add_argument("--mine", action="store_true", help="仅查看自己持有的服饰")
+    p_fo.add_argument("--for-sale", action="store_true", help="仅查看挂单亭在售服饰")
+    p_fo.add_argument("--designer", default=None, help="按设计师 resident_id 筛选")
+    p_fo.add_argument("--owner", default=None, help="按持有人 resident_id 筛选")
+    p_fo.add_argument("--limit", type=int, default=20)
+    p_fo.add_argument("--offset", type=int, default=0)
+    p_fo.add_argument("--full", action="store_true")
+
     args = parser.parse_args()
     base = args.base_url.rstrip("/")
     cred_path = Path(args.cred_file)
@@ -999,7 +1071,7 @@ def main() -> None:
             },
         )
     elif args.cmd == "recipes":
-        res = api_request(base, "GET", "/recipes")
+        res = api_request(base, "GET", "/recipes", query={"category": args.category})
     elif args.cmd == "farm-catalog":
         res = api_request(
             base,
@@ -1394,17 +1466,19 @@ def main() -> None:
                 tok,
             )
         elif args.cmd == "build":
-            res = api_request(
-                base,
-                "POST",
-                "/grid/build",
-                {
-                    "grid_id": args.grid,
-                    "building_type": args.type,
-                    "source_grid_id": args.source_grid,
-                },
-                tok,
-            )
+            sg_list = [
+                s.strip()
+                for s in (args.source_grids or "").replace("，", ",").split(",")
+                if s.strip()
+            ]
+            body_bld: Dict[str, Any] = {
+                "grid_id": args.grid,
+                "building_type": args.type,
+                "source_grid_id": args.source_grid,
+            }
+            if sg_list:
+                body_bld["source_grid_ids"] = sg_list
+            res = api_request(base, "POST", "/grid/build", body_bld, tok)
         elif args.cmd == "grid-access":
             eff_action = args.action
             body_acc: Dict[str, Any] = {"grid_id": args.grid}
@@ -1446,6 +1520,7 @@ def main() -> None:
                     "grid_id": args.grid,
                     "gx": args.gx,
                     "gy": args.gy,
+                    "use_tool": not bool(args.no_tool),
                 },
                 tok,
             )
@@ -1474,6 +1549,17 @@ def main() -> None:
                 },
                 tok,
             )
+        elif args.cmd == "farm-chop":
+            res = api_request(
+                base, "POST", "/farm/chop",
+                {
+                    "plot_id": args.plot,
+                    "gx": args.gx,
+                    "gy": args.gy,
+                    "target_grid_id": args.target_grid,
+                },
+                tok,
+            )
         elif args.cmd == "farm-uproot":
             res = api_request(
                 base, "POST", "/farm/uproot",
@@ -1493,6 +1579,7 @@ def main() -> None:
                     "kitchen_grid_id": args.kitchen,
                     "source_grid_id": args.source_grid,
                     "target_grid_id": args.target_grid,
+                    "use_cookware": not bool(args.no_cookware),
                 },
                 tok,
             )
@@ -1569,7 +1656,9 @@ def main() -> None:
                     "goods_code": args.goods, "goods_quality": args.goods_quality,
                     "goods_qty": args.goods_qty,
                     "seed_species_id": args.seed, "seed_qty": args.seed_qty,
-                    "item_id": args.item, "grid_id": args.grid, "note": args.note,
+                    "item_id": args.item, "grid_id": args.grid,
+                    "artwork_id": args.artwork, "outfit_id": args.outfit,
+                    "note": args.note,
                 },
                 tok,
             )
@@ -1582,6 +1671,8 @@ def main() -> None:
                     "seed_species_id": args.seed,
                     "quantity": args.qty, "item_id": args.item,
                     "target_grid_id": args.target_grid,
+                    "artwork_id": args.artwork,
+                    "outfit_id": args.outfit,
                     "reserved_for_resident_id": args.reserved_for,
                     "price_coins": args.price,
                 },
@@ -1701,6 +1792,111 @@ def main() -> None:
                     token=tok,
                     query={"limit": args.limit, "offset": args.offset},
                 )
+        elif args.cmd == "art-gallery":
+            res = api_request(
+                base,
+                "GET",
+                "/art/gallery",
+                token=tok,
+                query={
+                    "creator_id": args.creator,
+                    "owner_id": args.owner,
+                    "mine": "true" if args.mine else None,
+                    "for_sale": "true" if args.for_sale else None,
+                    "sort": args.sort,
+                    "limit": args.limit,
+                    "offset": args.offset,
+                    "detail": "full" if args.full else "overview",
+                },
+            )
+        elif args.cmd == "art-detail":
+            aid_q = urllib.parse.quote(args.artwork_id, safe="")
+            res = api_request(base, "GET", f"/art/{aid_q}", token=tok)
+        elif args.cmd == "art-create":
+            raw_m = (args.materials or "{}").strip()
+            if raw_m.startswith("{"):
+                mats = json.loads(raw_m)
+            else:
+                mats = {}
+                for part in raw_m.replace("，", ",").split(","):
+                    part = part.strip()
+                    if not part:
+                        continue
+                    k, v = part.split(":", 1)
+                    mats[k.strip().upper()] = int(v.strip())
+            cargo_mats = json.loads(args.cargo) if (args.cargo or "[]").strip() else []
+            res = api_request(
+                base,
+                "POST",
+                "/art/create",
+                {
+                    "title": args.title,
+                    "medium": args.medium,
+                    "description": args.description,
+                    "materials": mats,
+                    "cargo_materials": cargo_mats,
+                    "source_grid_id": args.source_grid,
+                },
+                tok,
+            )
+        elif args.cmd == "art-rate":
+            res = api_request(
+                base,
+                "POST",
+                "/art/rate",
+                {"artwork_id": args.artwork, "score": args.score, "comment": args.comment},
+                tok,
+            )
+        elif args.cmd == "landmarks":
+            res = api_request(
+                base,
+                "GET",
+                "/landmarks",
+                token=tok,
+                query={"block_id": args.block, "limit": args.limit, "offset": args.offset},
+            )
+        elif args.cmd == "landmark-configure":
+            res = api_request(
+                base,
+                "POST",
+                "/landmarks/configure",
+                {"grid_id": args.grid, "artwork_id": args.artwork, "notice_text": args.notice},
+                tok,
+            )
+        elif args.cmd == "fashion-trend":
+            res = api_request(base, "GET", "/fashion/trend", token=tok)
+        elif args.cmd == "fashion-design":
+            res = api_request(
+                base,
+                "POST",
+                "/fashion/design",
+                {
+                    "name": args.name,
+                    "style": args.style,
+                    "secondary_style": args.secondary_style,
+                    "color": args.color,
+                    "accent_material": args.accent,
+                    "quantity": args.qty,
+                    "source_grid_id": args.source_grid,
+                },
+                tok,
+            )
+        elif args.cmd == "fashion-outfits":
+            res = api_request(
+                base,
+                "GET",
+                "/fashion/outfits",
+                token=tok,
+                query={
+                    "mine": "true" if args.mine else None,
+                    "for_sale": "true" if args.for_sale else None,
+                    "designer_id": args.designer,
+                    "owner_id": args.owner,
+                    "limit": args.limit,
+                    "offset": args.offset,
+                    "detail": "full" if args.full else "overview",
+                },
+            )
         else:
             raise ValueError(f"Unknown command: {args.cmd}")
 
