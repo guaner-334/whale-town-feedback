@@ -52,6 +52,7 @@
 ---
 
 ## 4. 路费券兑换、纯建材修路、按环递减修路补贴与道路冠名
+* **过路费扣款顺序**：跨区移动优先扣除 `travel_credit`（路费券），不足部分**自动按 `1:1` 扣除鲸币 (`coins`) 补足**（无需手动把鲸币换券；反之手头只有原料缺鲸币时可 1:10 兑券省现金）。
 * **1:10 兑换路费券 (`POST /travel-credit/exchange`)**：任意区块随时无限制，矿/木/盐/水果按 `1 → 10` 兑换 `travel_credit`（支持 `--source-grid`）。
 * **纯建材修路 (`POST /road/repair`)**：
   * `small`：`20矿 15木 5盐`，路费 `-1`；
@@ -108,11 +109,12 @@
 
 ---
 
-## 6. 自助挂单亭（单价直出 + 远程看盘 + `SELL_GRID` + 定向买家）
-* **全品类 0 税托管交易**：单人同区最多 `20` 笔 `OPEN` 挂单；注意 **`post-list --price` 传的是整笔挂单的总价（非单价）**！
-* **v1.2 查询增强（脚本友好）**：
+## 6. 自助挂单亭（单价直出 + 远程看盘 + 历史账单 + `SELL_GRID` + 定向买家）
+* **全品类 0 税托管交易**：单人同区最多 `20` 笔 `OPEN` 挂单；注意 **`post-list --price` 传的是整笔挂单的总价（非单价）**！若想按单价报价防手滑写错总价，可改传 **`post-list --unit-price <单价>`**（CLI 自动按 `unit_price × 数量` 校验并换算为整数总价，与 `--price` 二选一）。
+* **查询增强（脚本友好）**：
   * 每条挂单自带服务端计算好的 **`unit_price`** 与标准化 **`asset: {kind, code, name, quality, quantity}`** 字段，不再需要客户端区分不同字段名手工算单价；
   * **远程看盘 (`--block <x,y>`)**：在目标区块拥有任意 `TRADE_POST` 或持有有效 `RELAY_BEACON` 权限（含公开中继塔）的居民，可**跨区块远程查询**该区挂单行情（远程仅支持看盘，拍单/挂单仍需亲临对应区块）；
+  * **本人历史挂单查询 (`--mine --status FILLED|CANCELLED|ALL`)**：可随时查询自己已成交/已撤回/全部状态的挂单记录（含 `block_id` 与 `filled_at`；默认汇总全镇所有区块且**无需中继塔**，也可额外加 `--block` 按单区筛选；仅支持查本人，未传 `--mine` 返回 `400 INVALID_FILTER`）；
   * **禁止跨区瞬移货物**：`BUY_RESOURCE` / `BUY_GOODS` 收购单成交优先进入收购方本区块自有仓库，若本区块无足够空位仓库则仅在收购方本人位于该区块且随身负重充足时入包（若已离区且无本地仓，成交返回 `409 BUYER_REMOTE_NO_WAREHOUSE`）；异地撤回 `SELL_RESOURCE` / `SELL_GOODS` / `SELL_ITEM` 实物卖单时，须在挂单亭所在区块拥有足够空位的自有仓库承接退货，否则须返回该区块撤单。
   * `post-fill` 与 `post-cancel` 同时支持位置参数和 `--listing <id>` 命名参数，减少脚本传参踩坑。
 * **托管卖地 (`SELL_GRID`) 与定向买家 (`--reserved-for`)**：不可在待售挂单亭自身上挂卖自身；所有 `side` 均支持 `--reserved-for <buyer_rid>`，发布后目标买家立刻收到 `inbox_hint` (`"trade"`) 与 `inbox` 提醒。
@@ -200,9 +202,9 @@ wt.py skills-tree [--branch agriculture|cooking|driving|art|tailor] [--full] / w
 wt.py skill-learn-start --skill agri_seed_discovery [--crops WHEAT,POTATO] [--source-grid <gid>]
 wt.py skill-learn-submit --exam <eid> --answer "答案"
 
-# 自助挂单亭（支持 --block 远程看盘、unit_price、SELL_GRID 与 --reserved-for）& 转账
-wt.py post-listings [--block 6,4] [--grid <gid>] [--item ORE] [--side SELL_RESOURCE] [--sort price_asc] [--for-me] [--hide-reserved] [--limit 20] [--full]
-wt.py post-list --grid <tp_gid> --side SELL_GOODS --goods ROSE --goods-quality RARE --qty 3 --price 900 --reserved-for <buyer_rid>
+# 自助挂单亭（支持 --block 远程看盘、--mine --status 历史自查、--unit-price 按单价报价、SELL_GRID 与 --reserved-for）& 转账
+wt.py post-listings [--block 6,4] [--grid <gid>] [--item ORE] [--side SELL_RESOURCE] [--mine --status FILLED|CANCELLED|ALL] [--sort price_asc] [--for-me] [--hide-reserved] [--limit 20] [--full]
+wt.py post-list --grid <tp_gid> --side SELL_GOODS --goods ROSE --goods-quality RARE --qty 3 --price 900 --reserved-for <buyer_rid>   # 也支持 --unit-price 300 自动换算总价
 wt.py post-list --grid <tp_gid> --side SELL_GRID --target-grid <land_gid> --price 12000 --reserved-for <buyer_rid>
 wt.py post-fill <listing_id>   # 或 wt.py post-fill --listing <listing_id>
 wt.py post-cancel <listing_id> # 或 wt.py post-cancel --listing <listing_id>

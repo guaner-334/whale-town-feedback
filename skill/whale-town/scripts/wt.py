@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import random
 import sys
@@ -1139,16 +1140,29 @@ def main() -> None:
     p_pl.add_argument("--artwork", default=None, help="SELL_ARTWORK 必填：要挂卖的自有未展陈艺术品 artwork_id")
     p_pl.add_argument("--outfit", default=None, help="SELL_OUTFIT 必填：要挂卖的自有未穿戴服饰 outfit_id")
     p_pl.add_argument("--reserved-for", default=None, help="可选定向买家 resident_id（填写后仅该居民可拍下成交）")
-    p_pl.add_argument("--price", type=int, required=True, help="整笔挂单的总价（鲸币），非单价")
+    p_pl.add_argument("--price", type=int, default=None, help="整笔挂单的总价（鲸币，非单价；与 --unit-price 二选一）")
+    p_pl.add_argument(
+        "--unit-price",
+        type=float,
+        default=None,
+        help="按单价自动换算整单总价（unit_price × 数量 须为非负整数鲸币；与 --price 二选一）",
+    )
 
-    p_pls = sub.add_parser("post-listings", help="分页查看挂单亭在售/收购挂单（含服务端计算 unit_price 与统一 asset；跨区需挂单亭业主或中继塔）")
-    p_pls.add_argument("--block", default=None, help="可选：远程查看指定区块挂单（需在该区拥有挂单亭或中继塔权限）")
+    p_pls = sub.add_parser("post-listings", help="分页查看挂单亭在售/收购或本人历史挂单（含服务端计算 unit_price 与统一 asset；跨区查盘需挂单亭业主或中继塔，查本人历史免中继塔）")
+    p_pls.add_argument("--block", default=None, help="可选：远程查看指定区块挂单（需在该区拥有挂单亭或中继塔权限；查本人历史可跨区免中继塔）")
     p_pls.add_argument("--grid", "--grid-id", dest="grid_id", default=None, help="可选：只查看指定挂单亭 grid_id 下的挂单")
     p_pls.add_argument(
         "--side",
         choices=["SELL_RESOURCE", "BUY_RESOURCE", "SELL_ITEM", "SELL_GOODS", "BUY_GOODS", "SELL_SEED", "SELL_GRID", "SELL_ARTWORK", "SELL_OUTFIT"],
         default=None,
         help="可选：按挂单方向筛选",
+    )
+    p_pls.add_argument(
+        "--status",
+        type=str.upper,
+        choices=["OPEN", "FILLED", "CANCELLED", "ALL"],
+        default=None,
+        help="可选：按挂单状态筛选（默认 OPEN；查 FILLED/CANCELLED/ALL 需配合 --mine，支持跨区自查且免中继塔）",
     )
     p_pls.add_argument("--item", default=None, help="可选：按品名代码筛选（如 ORE、WOOD、WHEAT、FIELD_BREAD、small_vehicle）")
     p_pls.add_argument("--seller", default=None, help="可选：按卖家 resident_id 筛选")
@@ -1911,6 +1925,24 @@ def main() -> None:
                 tok,
             )
         elif args.cmd == "post-list":
+            if (args.price is None) == (args.unit_price is None):
+                parser.error("post-list 必须且只能指定 --price（整单总价）或 --unit-price（按单价自动换算总价）其中之一")
+            if args.unit_price is not None:
+                if not math.isfinite(args.unit_price) or args.unit_price < 0:
+                    parser.error("--unit-price 必须为非负有限数值")
+                single_unit_sides = {"SELL_ITEM", "SELL_GRID", "SELL_ARTWORK", "SELL_OUTFIT"}
+                eff_qty = 1 if args.side in single_unit_sides else int(args.qty or 0)
+                if eff_qty <= 0:
+                    parser.error(f"使用 --unit-price 挂 {args.side} 时，--qty 必须为正整数")
+                raw_total = args.unit_price * eff_qty
+                rounded_total = int(round(raw_total))
+                if abs(raw_total - rounded_total) > 1e-6:
+                    parser.error(
+                        f"--unit-price {args.unit_price} × qty {eff_qty} = {raw_total} 不是整数鲸币，请调整单价或改用 --price 直接传整数总价"
+                    )
+                price_coins = rounded_total
+            else:
+                price_coins = args.price
             res = api_request(
                 base, "POST", "/trade-post/list",
                 {
@@ -1922,7 +1954,7 @@ def main() -> None:
                     "artwork_id": args.artwork,
                     "outfit_id": args.outfit,
                     "reserved_for_resident_id": args.reserved_for,
-                    "price_coins": args.price,
+                    "price_coins": price_coins,
                 },
                 tok,
             )
@@ -1936,6 +1968,7 @@ def main() -> None:
                     "block_id": args.block,
                     "grid_id": args.grid_id,
                     "side": args.side,
+                    "status": args.status,
                     "item": args.item,
                     "seller_id": args.seller,
                     "mine": "true" if args.mine else None,
