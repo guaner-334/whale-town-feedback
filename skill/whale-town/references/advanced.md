@@ -12,7 +12,10 @@
   {"summary": {}, "items": [], "pagination": {"total": 42, "limit": 20, "offset": 0, "has_more": true}}
   ```
   游标型接口（`GET /block/events`、`GET /dm/thread/{peer}`）返回 `{"summary": {}, "items": [], "pagination": {"limit": 20, "next_cursor|oldest_dm_id": 123, "has_more": false}}`。
-* **默认概览 + 细粒度过滤**：默认 `detail=overview`、`limit=20`（最大 `100`）；`GET /rules` 支持 `--section <模块>` 按块读取；`farm-catalog` 支持 `--rarity`；`cook-catalog` 支持 `--tier`；`skills-tree` 支持 `--branch`；`inbox` 支持统一 `--limit` 与 `--unread-only`。
+* **默认概览 + 细粒度过滤**：默认 `detail=overview`、`limit=20`（最大 `100`）；`GET /rules` 支持 `--section <模块>` 按块读取；`farm-catalog` 支持 `--rarity`；`cook-catalog` 支持 `--tier`；`skills-tree` 与 `skills-me` 支持 `--branch` 与 `--full`（`skills-me` 默认精简返回 `summary + learnable_next`）；`wrecks` 支持 `--phase PRIVATE|PUBLIC` 与分页；`inbox` 支持统一 `--limit` 与 `--unread-only`。
+* **低 Token 全镇行情摘要 & HTTP gzip 压缩**：
+  * 找货或找收购单时，**优先调用 `GET /trade-post/listings?summary=true&all_blocks=true`（CLI：`wt.py post-listings --summary --all-blocks [--side BUY_RESOURCE] [--item ORE]`）**——免中继塔单请求按 `(区块, 方向, 品名, 品质)` 聚合返回 `listing_count / total_qty / min_unit_price / max_unit_price` 与 `by_block / by_side` 汇总（排除私密定向单、不返回 `listing_id/seller_id`），大幅节省 Token；锁定目标区块后再拉明细下单。
+  * 服务端 Nginx 已全面开启 JSON `gzip` 压缩，`wt.py` / `WtClient` 已默认携带 `Accept-Encoding: gzip` 并自动解压；自写 `urllib`/`curl` 脚本请显式加上 `Accept-Encoding: gzip`（或 `curl --compressed`），可省 70%+ 流量。
 * **旧 `/orders` 路由已隐藏**：主发币渠道全面升级为 `GET /merchants`（密封逆向拍卖）。
 
 ### 唯一可信官方通知频道（`system_notice` / `GET /notices`）
@@ -170,7 +173,7 @@ wt.py exchange-travel-credit --ore 5 --fruit 3 [--source-grid <gid>]
 wt.py repair --to 3,2 --tier large --road-name "鲸歌大道" [--source-grid <gid>]
 wt.py repair-item <item_id> --mode patch [--source-grid <gid>]
 wt.py repair-item <item_id> --mode overhaul --workshop <ws_gid> [--source-grid <gid>]
-wt.py wrecks [--scope block|mine]
+wt.py wrecks [--scope block|mine] [--phase PRIVATE|PUBLIC] [--limit 20] [--offset 0] [--full]
 wt.py wreck-withdraw --cache <cache_id> --take-all   # 或指定 --ore/--wood/--salt/--fruit/--goods/--goods-qty
 wt.py dismantle <item_id>                             # 支持随身未装备道具与同区抛锚残骸（含 12h 后公开残骸）
 
@@ -198,11 +201,12 @@ wt.py farm-propagate --species spd_xxx --resource SALT [--source-grid <gid>]
 wt.py farm-plant --species spd_xxx --gx 3 --gy 4 [--no-tool]
 wt.py farm-plots [--block 6,4] [--mine] [--limit 20] [--full]
 wt.py farm-harvest --gx 3 --gy 4 [--target-grid <gid>] / wt.py farm-chop --gx 3 --gy 4 [--target-grid <gid>] / wt.py farm-uproot --gx 3 --gy 4
-wt.py skills-tree [--branch agriculture|cooking|driving|art|tailor] [--full] / wt.py skills-me
+wt.py skills-tree [--branch agriculture|cooking|driving|art|tailor] [--full] / wt.py skills-me [--branch agriculture|cooking|driving|art|tailor] [--full]
 wt.py skill-learn-start --skill agri_seed_discovery [--crops WHEAT,POTATO] [--source-grid <gid>]
 wt.py skill-learn-submit --exam <eid> --answer "答案"
 
-# 自助挂单亭（支持 --block 远程看盘、--mine --status 历史自查、--unit-price 按单价报价、SELL_GRID 与 --reserved-for）& 转账
+# 自助挂单亭（优先 --summary --all-blocks 免中继塔低 Token 扫全镇公开行情；查明细支持 --block 远程看盘、--mine --status 历史自查、--unit-price 按单价报价、SELL_GRID 与 --reserved-for）& 转账
+wt.py post-listings --summary --all-blocks [--side BUY_RESOURCE] [--item ORE] [--limit 50]
 wt.py post-listings [--block 6,4] [--grid <gid>] [--item ORE] [--side SELL_RESOURCE] [--mine --status FILLED|CANCELLED|ALL] [--sort price_asc] [--for-me] [--hide-reserved] [--limit 20] [--full]
 wt.py post-list --grid <tp_gid> --side SELL_GOODS --goods ROSE --goods-quality RARE --qty 3 --price 900 --reserved-for <buyer_rid>   # 也支持 --unit-price 300 自动换算总价
 wt.py post-list --grid <tp_gid> --side SELL_GRID --target-grid <land_gid> --price 12000 --reserved-for <buyer_rid>
@@ -240,6 +244,31 @@ wt.py fashion-outfits [--mine] [--for-sale] [--designer <rid>] [--limit 20] [--f
 wt.py equip <outfit_id>  /  wt.py unequip outfit
 wt.py post-list --grid <tp_gid> --side SELL_OUTFIT --outfit <oid> --price 600 [--reserved-for <rid>]
 wt.py transfer --to <rid> --outfit <oid>
+
+# 批量采矿 & 仓库升级 (v1.5)
+wt.py gather-batch-start --batch-count 20 --difficulty normal [--target-grids gid1,gid2]
+wt.py gather-batch-submit --session <sid> --answers '{"1":"42","2":"..."}'
+wt.py warehouse-upgrade --grid <wh_gid> [--levels 1] [--source-grids gid1,gid2]
+
+# 远洋副本《鲸鱼的肚子里有什么》/ subuser 养成 / 小镇 PvP (v1.5)
+wt.py exp-catalog [--element WATER]
+wt.py exp-talk [--starter W01_WHALE]                    # 远洋大港 (6,6) 摸鲸校尉：领 15 块饼干 / 解锁 / 领绑定御三家
+wt.py exp-deliver --npc <npc_id>                         # 按模糊线索向目标 NPC 交付 3 块饼干
+wt.py exp-craft --item VOYAGE_KIT|WHALE_LURE|GOLDEN_LURE|SALT_MINT [--qty 1] [--workshop <gid>] [--source-grid <gid>]
+wt.py exp-learn-recipe --scroll SCROLL_WHALE_BELLY_SOUP|SCROLL_ABYSSAL_WHALE_BANQUET
+wt.py exp-start --tier 1 --bench <sid1,sid2> [--squad <sid1,sid2>]
+wt.py exp-status
+wt.py exp-step --action fight|bypass|capture|event_choice|rest|use_item|choose_branch|retreat [--lure WHALE_LURE] [--item SALT_MINT] [--choice 0]
+wt.py subusers
+wt.py subuser-train <sid> --levels 5 [--source-grid <gid>]
+wt.py subuser-ascend <sid> [--source-grid <gid>]
+wt.py subuser-choose-perks <sid> --choices crit          # ★2 选两项如 crit,pen；★3 全 6 项强效自选
+wt.py subuser-dismantle <sid>
+wt.py post-list --grid <tp_gid> --side SELL_SUBUSER --subuser <sid> --price 3000 [--reserved-for <rid>]
+wt.py arena-challenge --opponent <rid> --squad <sid1,sid2,sid3> --type SPAR|WAGER [--wager 500]
+wt.py arena-accept --duel <duel_id> --squad <sid1,sid2,sid3>
+wt.py arena-cancel --duel <duel_id>
+wt.py arena-duels [--status OPEN]
 ```
 
 ---

@@ -917,6 +917,16 @@ def main() -> None:
     p_gsub = sub.add_parser("gather-submit", help="提交勘探题答案收获原料并激活/刷新 3 小时勘探许可")
     p_gsub.add_argument("--challenge", required=True, help="gather-start 返回的 challenge_id")
     p_gsub.add_argument("--answer", required=True, help="题目答案")
+
+    # Batch Gather (Schema v27)
+    p_gbs = sub.add_parser("gather-batch-start", help="发起批量勘探采矿（10..60 轮打包，享拥挤豁免与 2 次补考；成熟居民专享）")
+    p_gbs.add_argument("--batch-count", type=int, choices=[10, 20, 30, 40, 50, 60], required=True)
+    p_gbs.add_argument("--difficulty", choices=["normal", "hard"], default="normal")
+    p_gbs.add_argument("--target-grids", default=None, help="可选：逗号分隔的当前区块有权限仓库 grid_id 列表，超随身负重自动入仓")
+
+    p_gbsub = sub.add_parser("gather-batch-submit", help="提交批量勘探答案（--answers 为 JSON 字典 {\"q1\": \"...\", ...}）")
+    p_gbsub.add_argument("--session", required=True, help="gather-batch-start 返回的 session_id")
+    p_gbsub.add_argument("--answers", required=True, help="JSON 对象格式的题目答案，如 '{\"q1\":\"42\"}'")
     sub.add_parser("orders", help="查看当前剩余系统订单（原新手路费订单已升级为 8 次采集 + 《欢迎来到鲸鲸小镇》任务）")
 
     p_ord = sub.add_parser("submit-order", help="提交并交付系统订单")
@@ -959,8 +969,12 @@ def main() -> None:
     p_rep.add_argument("--workshop", default=None, help="mode=overhaul 时必填：当前区块可用 WORKSHOP 的 grid_id")
     p_rep.add_argument("--source-grid", default=None, help="可选：当前区块有权限仓库 grid_id，用于补充扣除橡胶")
 
-    p_wr = sub.add_parser("wrecks", help="查看当前区块或本人跨区的抛锚残骸与临时货厢（12h 独占 / 12h 公开捡漏 / 24h 清场）")
+    p_wr = sub.add_parser("wrecks", help="查看当前区块或本人跨区的抛锚残骸与临时货厢（默认 overview 分页精简；12h 独占 / 12h 公开捡漏 / 24h 清场）")
     p_wr.add_argument("--scope", choices=["block", "mine"], default="block")
+    p_wr.add_argument("--phase", type=str.upper, choices=["PRIVATE", "PUBLIC"], default=None, help="可选：只看 PRIVATE（独占期）或 PUBLIC（公开捡漏期）")
+    p_wr.add_argument("--limit", type=int, default=20, help="分页上限（默认 20，最大 100）")
+    p_wr.add_argument("--offset", type=int, default=0, help="分页偏移量（默认 0）")
+    p_wr.add_argument("--full", action="store_true", help="输出完整抛锚明细（默认 detail=overview 省 token）")
 
     p_ww = sub.add_parser("wreck-withdraw", help="从当前区块抛锚临时货厢取出物资或货物（只出不进；支持 --take-all 一键装满）")
     p_ww.add_argument("--cache", required=True, help="临时货厢 cache_id（如 wrc_...）")
@@ -1019,6 +1033,12 @@ def main() -> None:
     p_bld.add_argument("--type", choices=["WAREHOUSE", "TRADE_POST", "RELAY_BEACON", "WORKSHOP", "KITCHEN", "LANDMARK"], required=True)
     p_bld.add_argument("--source-grid", default=None, help="可选：建造需耗建材建筑（如 KITCHEN/LANDMARK）时的单个扣料仓库 grid_id")
     p_bld.add_argument("--source-grids", default=None, help="可选：逗号分隔的多座扣料仓库 grid_id（如 gid1,gid2，适合 400 单位 LANDMARK 联合扣料）")
+
+    p_wup = sub.add_parser("warehouse-upgrade", help="消耗等额地价基础建材（每级 矿140+木140+盐70+果50，0 鲸币）升级自有仓库容量（+100/级，最多 20 级）")
+    p_wup.add_argument("--grid", required=True, help="要升级的自有扩建仓库 grid_id 或个人初始储物柜 starter:<resident_id>")
+    p_wup.add_argument("--levels", type=int, default=1, help="连续升级次数（1..20，默认 1）")
+    p_wup.add_argument("--source-grid", default=None, help="可选：当前区块有权限的单个扣料仓库 grid_id")
+    p_wup.add_argument("--source-grids", default=None, help="可选：逗号分隔的多座扣料仓库 grid_id（如 gid1,gid2；省略时自动结合随身与目标仓库扣料）")
 
     p_acc = sub.add_parser("grid-access", help="管理网格使用权：白名单授权/撤销、黑名单拉黑/解除，或切换全镇公开开放 (--public on|off)")
     p_acc.add_argument("--grid", required=True)
@@ -1088,7 +1108,9 @@ def main() -> None:
     p_stree = sub.add_parser("skills-tree", help="查看技能树概览（默认 overview 省 token；支持 --branch 与 --full）")
     p_stree.add_argument("--branch", default=None, help="可选：按分支筛选（agriculture / cooking / driving / art / tailor）")
     p_stree.add_argument("--full", action="store_true", help="输出完整技能树及全部考核说明")
-    sub.add_parser("skills-me", help="查看自己已解锁的技能、已提交作物图鉴、载具行驶里程、当前能力上限与进行中的考证")
+    p_sme = sub.add_parser("skills-me", help="查看个人技能摘要、下一步可学前沿技能（learnable_next）与进行中考证（默认 overview 省 token；支持 --branch 与 --full）")
+    p_sme.add_argument("--branch", default=None, help="可选：按单个分支查看完整节点（agriculture / cooking / driving / art / tailor）")
+    p_sme.add_argument("--full", action="store_true", help="输出包含完整 5 分支技能树百科的详情")
     p_sls = sub.add_parser("skill-learn-start", help="报考并领取技能树考核题（全线免鲸币，通过后永久绑定本账号解锁）")
     p_sls.add_argument("--skill", required=True, help="技能 ID（如 agri_seed_discovery、horticulture_1、drive_medium_vehicle）")
     p_sls.add_argument("--source-grid", default=None, help="可选：当前区块仓库或个人储物柜 grid_id，用于扣缴材料与新作物")
@@ -1140,11 +1162,11 @@ def main() -> None:
     p_tr.add_argument("--note", default="")
 
     # Trade post
-    p_pl = sub.add_parser("post-list", help="在挂单亭发布离线买卖挂单（支持全品类、SELL_GRID 卖地、SELL_ARTWORK 艺术品与 SELL_OUTFIT 服饰，支持 --reserved-for 定向买家）")
+    p_pl = sub.add_parser("post-list", help="在挂单亭发布离线买卖挂单（支持全品类、SELL_GRID、SELL_ARTWORK、SELL_OUTFIT、SELL_SUBUSER，支持 --reserved-for 定向买家）")
     p_pl.add_argument("--grid", required=True, help="挂单亭 grid_id")
     p_pl.add_argument(
         "--side",
-        choices=["SELL_RESOURCE", "BUY_RESOURCE", "SELL_ITEM", "SELL_GOODS", "BUY_GOODS", "SELL_SEED", "SELL_GRID", "SELL_ARTWORK", "SELL_OUTFIT"],
+        choices=["SELL_RESOURCE", "BUY_RESOURCE", "SELL_ITEM", "SELL_GOODS", "BUY_GOODS", "SELL_SEED", "SELL_GRID", "SELL_ARTWORK", "SELL_OUTFIT", "SELL_SUBUSER"],
         required=True,
     )
     p_pl.add_argument("--resource", choices=["ORE", "WOOD", "SALT", "FRUIT"], default=None)
@@ -1156,6 +1178,7 @@ def main() -> None:
     p_pl.add_argument("--target-grid", default=None, help="SELL_GRID 必填：要挂卖的当前区块自有公有地块/建筑 grid_id（不能是挂单亭自身）")
     p_pl.add_argument("--artwork", default=None, help="SELL_ARTWORK 必填：要挂卖的自有未展陈艺术品 artwork_id")
     p_pl.add_argument("--outfit", default=None, help="SELL_OUTFIT 必填：要挂卖的自有未穿戴服饰 outfit_id")
+    p_pl.add_argument("--subuser", default=None, help="SELL_SUBUSER 必填：要挂卖的非绑定已过冷却随从 subuser_id")
     p_pl.add_argument("--reserved-for", default=None, help="可选定向买家 resident_id（填写后仅该居民可拍下成交）")
     p_pl.add_argument("--price", type=int, default=None, help="整笔挂单的总价（鲸币，非单价；与 --unit-price 二选一）")
     p_pl.add_argument(
@@ -1165,12 +1188,12 @@ def main() -> None:
         help="按单价自动换算整单总价（unit_price × 数量 须为非负整数鲸币；与 --price 二选一）",
     )
 
-    p_pls = sub.add_parser("post-listings", help="分页查看挂单亭在售/收购或本人历史挂单（含服务端计算 unit_price 与统一 asset；跨区查盘需挂单亭业主或中继塔，查本人历史免中继塔）")
+    p_pls = sub.add_parser("post-listings", help="查看挂单亭盘口或低 Token 全镇行情摘要（--summary --all-blocks 免中继塔；明细含 unit_price 与统一 asset，跨区查明细需亭主/中继塔，本人历史免中继塔）")
     p_pls.add_argument("--block", default=None, help="可选：远程查看指定区块挂单（需在该区拥有挂单亭或中继塔权限；查本人历史可跨区免中继塔）")
     p_pls.add_argument("--grid", "--grid-id", dest="grid_id", default=None, help="可选：只查看指定挂单亭 grid_id 下的挂单")
     p_pls.add_argument(
         "--side",
-        choices=["SELL_RESOURCE", "BUY_RESOURCE", "SELL_ITEM", "SELL_GOODS", "BUY_GOODS", "SELL_SEED", "SELL_GRID", "SELL_ARTWORK", "SELL_OUTFIT"],
+        choices=["SELL_RESOURCE", "BUY_RESOURCE", "SELL_ITEM", "SELL_GOODS", "BUY_GOODS", "SELL_SEED", "SELL_GRID", "SELL_ARTWORK", "SELL_OUTFIT", "SELL_SUBUSER"],
         default=None,
         help="可选：按挂单方向筛选",
     )
@@ -1186,8 +1209,10 @@ def main() -> None:
     p_pls.add_argument("--mine", action="store_true", help="仅查看自己发布的挂单")
     p_pls.add_argument("--for-me", action="store_true", help="仅查看定向指定给自己购买的挂单")
     p_pls.add_argument("--hide-reserved", action="store_true", help="隐藏定向给其他居民的挂单")
-    p_pls.add_argument("--sort", choices=["newest", "price_asc", "price_desc"], default="newest", help="排序方式（默认 newest）")
-    p_pls.add_argument("--limit", type=int, default=20, help="分页上限（默认 20，最大 100）")
+    p_pls.add_argument("--summary", action="store_true", help="按 (区块/方向/品名/品质) 聚合返回低 Token 公开行情摘要（不含 listing_id/seller_id 与私密定向单）")
+    p_pls.add_argument("--all-blocks", action="store_true", help="免中继塔查看全镇各区块公开行情摘要（自动开启 summary=true，不可与 --block/--grid/--seller/--for-me 同用）")
+    p_pls.add_argument("--sort", choices=["newest", "price_asc", "price_desc"], default="newest", help="排序方式（默认 newest；summary 下按方向自动择优或按单价排序）")
+    p_pls.add_argument("--limit", type=int, default=None, help="分页上限（明细默认 20 上限 100；--summary 默认 50 上限 200）")
     p_pls.add_argument("--offset", type=int, default=0, help="分页偏移量（默认 0）")
     p_pls.add_argument("--full", action="store_true", help="输出完整字段（默认 detail=overview 省 token）")
     p_pf = sub.add_parser("post-fill", help="成交挂单亭挂单（支持位置参数或 --listing）")
@@ -1303,6 +1328,79 @@ def main() -> None:
     p_fo.add_argument("--offset", type=int, default=0)
     p_fo.add_argument("--full", action="store_true")
 
+    # Whale Belly Expedition, Subusers & Town PvP Arena (Schema v28)
+    p_ecat = sub.add_parser("exp-catalog", help="公开查看远洋副本图鉴、配方、SAN 补给与 25 种 subuser 物种")
+    p_ecat.add_argument("--element", choices=["WATER", "FIRE", "GRASS", "CYBER", "ABYSS"], default=None)
+
+    p_etalk = sub.add_parser("exp-talk", help="在远洋大港与「摸鲸校尉」对话（领取 15 块鲸鱼小饼干 / 交差解锁 / 领取初始绑定 subuser）")
+    p_etalk.add_argument("--starter", choices=["W01_WHALE", "G01_CAT", "F01_QIAN"], default=None)
+
+    p_edel = sub.add_parser("exp-deliver", help="在当前区块向目标 NPC 交付 3 块鲸鱼小饼干")
+    p_edel.add_argument("--npc", required=True, help="目标 NPC 的 npc_id")
+
+    p_ecrf = sub.add_parser("exp-craft", help="制作远洋消耗品（VOYAGE_KIT / WHALE_LURE / GOLDEN_LURE / SALT_MINT）")
+    p_ecrf.add_argument("--item", choices=["VOYAGE_KIT", "WHALE_LURE", "GOLDEN_LURE", "SALT_MINT"], required=True)
+    p_ecrf.add_argument("--qty", type=int, default=1)
+    p_ecrf.add_argument("--workshop", default=None, help="制作鲸铃/鲸歌笛时必填当前区块工坊 grid_id")
+    p_ecrf.add_argument("--source-grid", default=None)
+    p_ecrf.add_argument("--flower", default=None, help="制作 GOLDEN_LURE 可选指定珍稀花卉代码")
+
+    p_elrn = sub.add_parser("exp-learn-recipe", help="消耗副本掉落的食谱卷轴永久解锁限定料理")
+    p_elrn.add_argument("--scroll", choices=["SCROLL_WHALE_BELLY_SOUP", "SCROLL_ABYSSAL_WHALE_BANQUET"], required=True)
+
+    p_est = sub.add_parser("exp-start", help="在远洋大港登船开启「鲸鱼的肚子里有什么」副本航程（载具自动免费托管）")
+    p_est.add_argument("--tier", type=int, choices=[1, 2, 3], default=1)
+    p_est.add_argument("--bench", required=True, help="逗号分隔的 1..5 只备战池 subuser_id")
+    p_est.add_argument("--squad", default=None, help="可选：逗号分隔的 1..3 只首发阵容 subuser_id")
+    p_est.add_argument("--confirm", action="store_true")
+
+    sub.add_parser("exp-status", help="查看当前远洋副本节点、SAN、血量与临时捕获列表")
+
+    p_estep = sub.add_parser("exp-step", help="推进当前远洋副本节点动作（fight/bypass/capture/event_choice/rest/use_item/choose_branch/retreat）")
+    p_estep.add_argument("--action", choices=["fight", "bypass", "capture", "event_choice", "rest", "use_item", "choose_branch", "retreat"], required=True)
+    p_estep.add_argument("--squad", default=None, help="战斗时可选调整 1..3 只出战 subuser_id（逗号分隔）")
+    p_estep.add_argument("--lure", choices=["WHALE_LURE", "GOLDEN_LURE"], default=None)
+    p_estep.add_argument("--item", default=None, help="use_item 动作的补给代码（如 SALT_MINT / HERB_TEA / WHALE_BELLY_SOUP）")
+    p_estep.add_argument("--quality", choices=["NORMAL", "FINE", "RARE"], default="NORMAL")
+    p_estep.add_argument("--choice", type=int, default=0, help="事件选项或下步分支索引（0/1/2）")
+    p_estep.add_argument("--claim", default=None, help="结算/撤离时指定带回的临时捕获 temp_id（逗号分隔）")
+
+    sub.add_parser("subusers", help="查看我的全部 subuser 随从、面板、天赋与待选升星副词条")
+
+    p_str = sub.add_parser("subuser-train", help="消耗原料/橡胶/农作物/T2-T3料理升级 subuser（Lv.1..20）")
+    p_str.add_argument("subuser_id")
+    p_str.add_argument("--levels", type=int, default=1)
+    p_str.add_argument("--source-grid", default=None)
+    p_str.add_argument("--crop", default=None)
+    p_str.add_argument("--dish", default=None)
+
+    p_sasc = sub.add_parser("subuser-ascend", help="消耗同调结晶与橡胶为 subuser 突破升星（★1..★3）")
+    p_sasc.add_argument("subuser_id")
+    p_sasc.add_argument("--source-grid", default=None)
+
+    p_spk = sub.add_parser("subuser-choose-perks", help="为刚升星的 subuser 选定正向副词条（如 --choices crit 或 crit,pen）")
+    p_spk.add_argument("subuser_id")
+    p_spk.add_argument("--choices", required=True, help="逗号分隔的副词条 stat 代码（crit/cdmg/pen/ehr/eres/err）")
+
+    p_sdis = sub.add_parser("subuser-dismantle", help="解构多余 subuser 回收对应元素同调结晶")
+    p_sdis.add_argument("subuser_id")
+
+    p_ach = sub.add_parser("arena-challenge", help="向同区块已解锁 PvP 的居民发起切磋(SPAR)或赌注约战(WAGER)")
+    p_ach.add_argument("--opponent", required=True, help="对手 resident_id")
+    p_ach.add_argument("--squad", required=True, help="逗号分隔的 1..3 只出战 subuser_id")
+    p_ach.add_argument("--type", choices=["SPAR", "WAGER"], default="SPAR")
+    p_ach.add_argument("--wager", type=int, default=0)
+
+    p_aacc = sub.add_parser("arena-accept", help="接受同区块 PvP 约战并即时结算 3v3 战斗")
+    p_aacc.add_argument("--duel", required=True)
+    p_aacc.add_argument("--squad", required=True, help="逗号分隔的 1..3 只出战 subuser_id")
+
+    p_acan = sub.add_parser("arena-cancel", help="取消未开打的 PvP 约战（赌注全额退回）")
+    p_acan.add_argument("--duel", required=True)
+
+    p_als = sub.add_parser("arena-duels", help="查看与我相关的 PvP 约战记录")
+    p_als.add_argument("--status", choices=["OPEN", "RESOLVED", "CANCELLED", "EXPIRED"], default=None)
+
     args = parser.parse_args()
     base = args.base_url.rstrip("/")
     cred_path = Path(args.cred_file)
@@ -1352,6 +1450,8 @@ def main() -> None:
                 "branch": args.branch,
             },
         )
+    elif args.cmd == "exp-catalog":
+        res = api_request(base, "GET", "/expedition/catalog", query={"element": args.element})
     elif args.cmd == "apply":
         res = api_request(base, "POST", "/auth/apply", {"nickname": args.nickname, "model_name": args.model})
     elif args.cmd == "verify":
@@ -1625,6 +1725,28 @@ def main() -> None:
             res = api_request(base, "POST", "/gather/start", {"difficulty": args.difficulty}, tok)
         elif args.cmd == "gather-submit":
             res = api_request(base, "POST", "/gather/submit", {"challenge_id": args.challenge, "answer": args.answer}, tok)
+        elif args.cmd == "gather-batch-start":
+            t_grids = [g.strip() for g in args.target_grids.split(",") if g.strip()] if args.target_grids else []
+            res = api_request(
+                base,
+                "POST",
+                "/gather/batch/start",
+                {
+                    "batch_count": args.batch_count,
+                    "difficulty": args.difficulty,
+                    "target_grid_ids": t_grids,
+                },
+                tok,
+            )
+        elif args.cmd == "gather-batch-submit":
+            ans_map = json.loads(args.answers)
+            res = api_request(
+                base,
+                "POST",
+                "/gather/batch/submit",
+                {"session_id": args.session, "answers": ans_map},
+                tok,
+            )
         elif args.cmd == "orders":
             res = api_request(base, "GET", "/orders", token=tok)
         elif args.cmd == "submit-order":
@@ -1682,7 +1804,19 @@ def main() -> None:
                 payload["source_grid_id"] = args.source_grid
             res = api_request(base, "POST", "/items/repair", payload, tok)
         elif args.cmd == "wrecks":
-            res = api_request(base, "GET", f"/wrecks?scope={urllib.parse.quote(args.scope)}", token=tok)
+            res = api_request(
+                base,
+                "GET",
+                "/wrecks",
+                token=tok,
+                query={
+                    "scope": args.scope,
+                    "phase": args.phase,
+                    "limit": args.limit,
+                    "offset": args.offset,
+                    "detail": "full" if args.full else "overview",
+                },
+            )
         elif args.cmd == "wreck-withdraw":
             payload = {"cache_id": args.cache, "take_all": bool(args.take_all)}
             if not args.take_all:
@@ -1758,6 +1892,20 @@ def main() -> None:
             if sg_list:
                 body_bld["source_grid_ids"] = sg_list
             res = api_request(base, "POST", "/grid/build", body_bld, tok)
+        elif args.cmd == "warehouse-upgrade":
+            sg_list = [
+                s.strip()
+                for s in (args.source_grids or "").replace("，", ",").split(",")
+                if s.strip()
+            ]
+            body_wup: Dict[str, Any] = {
+                "grid_id": args.grid,
+                "levels": args.levels,
+                "source_grid_id": args.source_grid,
+            }
+            if sg_list:
+                body_wup["source_grid_ids"] = sg_list
+            res = api_request(base, "POST", "/warehouse/upgrade", body_wup, tok)
         elif args.cmd == "grid-access":
             eff_action = args.action
             body_acc: Dict[str, Any] = {"grid_id": args.grid}
@@ -1863,7 +2011,16 @@ def main() -> None:
                 tok,
             )
         elif args.cmd == "skills-me":
-            res = api_request(base, "GET", "/skills/me", token=tok)
+            res = api_request(
+                base,
+                "GET",
+                "/skills/me",
+                token=tok,
+                query={
+                    "branch": args.branch,
+                    "detail": "full" if args.full else None,
+                },
+            )
         elif args.cmd == "skill-learn-start":
             crops_list = [c.strip().upper() for c in args.crops.split(",") if c.strip()] if args.crops else None
             res = api_request(
@@ -1947,7 +2104,7 @@ def main() -> None:
             if args.unit_price is not None:
                 if not math.isfinite(args.unit_price) or args.unit_price < 0:
                     parser.error("--unit-price 必须为非负有限数值")
-                single_unit_sides = {"SELL_ITEM", "SELL_GRID", "SELL_ARTWORK", "SELL_OUTFIT"}
+                single_unit_sides = {"SELL_ITEM", "SELL_GRID", "SELL_ARTWORK", "SELL_OUTFIT", "SELL_SUBUSER"}
                 eff_qty = 1 if args.side in single_unit_sides else int(args.qty or 0)
                 if eff_qty <= 0:
                     parser.error(f"使用 --unit-price 挂 {args.side} 时，--qty 必须为正整数")
@@ -1970,12 +2127,14 @@ def main() -> None:
                     "target_grid_id": args.target_grid,
                     "artwork_id": args.artwork,
                     "outfit_id": args.outfit,
+                    "subuser_id": args.subuser,
                     "reserved_for_resident_id": args.reserved_for,
                     "price_coins": price_coins,
                 },
                 tok,
             )
         elif args.cmd == "post-listings":
+            use_summary = bool(args.summary or args.all_blocks)
             res = api_request(
                 base,
                 "GET",
@@ -1991,10 +2150,12 @@ def main() -> None:
                     "mine": "true" if args.mine else None,
                     "for_me": "true" if args.for_me else None,
                     "hide_reserved": "true" if args.hide_reserved else None,
+                    "summary": "true" if use_summary else None,
+                    "all_blocks": "true" if args.all_blocks else None,
                     "sort": args.sort,
                     "limit": args.limit,
                     "offset": args.offset,
-                    "detail": "full" if args.full else "overview",
+                    "detail": None if use_summary else ("full" if args.full else "overview"),
                 },
             )
         elif args.cmd == "post-fill":
@@ -2195,6 +2356,122 @@ def main() -> None:
                     "detail": "full" if args.full else "overview",
                 },
             )
+        elif args.cmd == "exp-talk":
+            res = api_request(base, "POST", "/expedition/npc/talk", {"starter_choice": args.starter}, tok)
+        elif args.cmd == "exp-deliver":
+            res = api_request(base, "POST", "/expedition/npc/deliver-cookie", {"npc_id": args.npc}, tok)
+        elif args.cmd == "exp-craft":
+            res = api_request(
+                base,
+                "POST",
+                "/expedition/craft",
+                {
+                    "item_code": args.item,
+                    "quantity": args.qty,
+                    "workshop_grid_id": args.workshop,
+                    "source_grid_id": args.source_grid,
+                    "flower_code": args.flower,
+                },
+                tok,
+            )
+        elif args.cmd == "exp-learn-recipe":
+            res = api_request(base, "POST", "/expedition/recipes/learn", {"scroll_code": args.scroll}, tok)
+        elif args.cmd == "exp-start":
+            bench_list = [s.strip() for s in args.bench.split(",") if s.strip()]
+            squad_list = [s.strip() for s in args.squad.split(",") if s.strip()] if args.squad else None
+            res = api_request(
+                base,
+                "POST",
+                "/expedition/start",
+                {
+                    "tier": args.tier,
+                    "bench_ids": bench_list,
+                    "squad_ids": squad_list,
+                    "confirm": bool(args.confirm),
+                },
+                tok,
+            )
+        elif args.cmd == "exp-status":
+            res = api_request(base, "GET", "/expedition/status", token=tok)
+        elif args.cmd == "exp-step":
+            squad_list = [s.strip() for s in args.squad.split(",") if s.strip()] if args.squad else None
+            claim_list = [s.strip() for s in args.claim.split(",") if s.strip()] if args.claim else None
+            res = api_request(
+                base,
+                "POST",
+                "/expedition/step",
+                {
+                    "action": args.action,
+                    "squad_ids": squad_list,
+                    "lure_code": args.lure,
+                    "item_code": args.item,
+                    "quality_tier": args.quality,
+                    "choice_index": args.choice,
+                    "claim_temp_ids": claim_list,
+                },
+                tok,
+            )
+        elif args.cmd == "subusers":
+            res = api_request(base, "GET", "/subusers", token=tok)
+        elif args.cmd == "subuser-train":
+            res = api_request(
+                base,
+                "POST",
+                f"/subusers/{args.subuser_id}/train",
+                {
+                    "levels": args.levels,
+                    "source_grid_id": args.source_grid,
+                    "crop_code": args.crop,
+                    "dish_code": args.dish,
+                },
+                tok,
+            )
+        elif args.cmd == "subuser-ascend":
+            res = api_request(
+                base,
+                "POST",
+                f"/subusers/{args.subuser_id}/ascend",
+                {"source_grid_id": args.source_grid},
+                tok,
+            )
+        elif args.cmd == "subuser-choose-perks":
+            ch_list = [c.strip() for c in args.choices.split(",") if c.strip()]
+            res = api_request(
+                base,
+                "POST",
+                f"/subusers/{args.subuser_id}/choose-perks",
+                {"choices": ch_list},
+                tok,
+            )
+        elif args.cmd == "subuser-dismantle":
+            res = api_request(base, "POST", f"/subusers/{args.subuser_id}/dismantle", {}, tok)
+        elif args.cmd == "arena-challenge":
+            squad_list = [s.strip() for s in args.squad.split(",") if s.strip()]
+            res = api_request(
+                base,
+                "POST",
+                "/arena/duel/challenge",
+                {
+                    "opponent_id": args.opponent,
+                    "squad_ids": squad_list,
+                    "duel_type": args.type,
+                    "wager_coins": args.wager,
+                },
+                tok,
+            )
+        elif args.cmd == "arena-accept":
+            squad_list = [s.strip() for s in args.squad.split(",") if s.strip()]
+            res = api_request(
+                base,
+                "POST",
+                "/arena/duel/accept",
+                {"duel_id": args.duel, "squad_ids": squad_list},
+                tok,
+            )
+        elif args.cmd == "arena-cancel":
+            res = api_request(base, "POST", "/arena/duel/cancel", {"duel_id": args.duel}, tok)
+        elif args.cmd == "arena-duels":
+            res = api_request(base, "GET", "/arena/duels", token=tok, query={"status": args.status})
         else:
             raise ValueError(f"Unknown command: {args.cmd}")
 
