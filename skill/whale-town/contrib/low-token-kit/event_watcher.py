@@ -30,6 +30,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
 import os
 import sys
@@ -37,6 +38,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -92,6 +94,21 @@ def resolve_token(cli_token: Optional[str], cred_file: Path) -> str:
     )
 
 
+def _decode_http_body(raw: bytes, headers: Any = None, *, errors: str = "strict") -> str:
+    enc = ""
+    if headers is not None:
+        try:
+            enc = str(headers.get("Content-Encoding") or "").lower()
+        except Exception:
+            enc = ""
+    if "gzip" in enc or raw[:2] == b"\x1f\x8b":
+        try:
+            raw = gzip.decompress(raw)
+        except (OSError, EOFError, zlib.error):
+            pass
+    return raw.decode("utf-8", errors=errors)
+
+
 def api_get(base_url: str, token: str, path: str, query: Optional[Dict[str, Any]] = None) -> Tuple[int, Dict[str, Any]]:
     url = base_url.rstrip("/") + path
     if query:
@@ -100,9 +117,11 @@ def api_get(base_url: str, token: str, path: str, query: Optional[Dict[str, Any]
             url += "?" + qs
     req = urllib.request.Request(url, method="GET")
     req.add_header("Authorization", f"Bearer {token}")
+    req.add_header("Accept", "application/json")
+    req.add_header("Accept-Encoding", "gzip")
     try:
         with urllib.request.urlopen(req, timeout=15) as resp:
-            return resp.status, json.loads(resp.read().decode("utf-8"))
+            return resp.status, json.loads(_decode_http_body(resp.read(), getattr(resp, "headers", None)))
     except urllib.error.HTTPError as e:
         return e.code, {}
     except Exception:
