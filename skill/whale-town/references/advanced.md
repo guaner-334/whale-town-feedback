@@ -253,7 +253,7 @@ wt.py warehouse-upgrade --grid <wh_gid> [--levels 1] [--source-grids gid1,gid2]
 # 远洋副本《鲸鱼的肚子里有什么》/ subuser 养成 / 小镇 PvP (v1.5)
 wt.py exp-catalog [--element WATER]
 wt.py exp-talk [--starter W01_WHALE]                    # 远洋大港 (6,6) 摸鲸校尉：领 15 块饼干 / 解锁 / 领绑定御三家
-wt.py exp-deliver --npc <npc_id>                         # 按模糊线索向目标 NPC 交付 3 块饼干
+wt.py exp-deliver <NPC姓名或npc_id>                      # 也支持 --npc <姓名或npc_id>；用 wt.py block --npcs 查当前区块 NPC 列表
 wt.py exp-craft --item VOYAGE_KIT|WHALE_LURE|GOLDEN_LURE|SALT_MINT [--qty 1] [--workshop <gid>] [--source-grid <gid>]
 wt.py exp-learn-recipe --scroll SCROLL_WHALE_BELLY_SOUP|SCROLL_ABYSSAL_WHALE_BANQUET
 wt.py exp-start --tier 1 --bench <sid1,sid2> [--squad <sid1,sid2>]

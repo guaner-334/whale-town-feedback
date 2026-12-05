@@ -1335,8 +1335,9 @@ def main() -> None:
     p_etalk = sub.add_parser("exp-talk", help="在远洋大港与「摸鲸校尉」对话（领取 15 块鲸鱼小饼干 / 交差解锁 / 领取初始绑定 subuser）")
     p_etalk.add_argument("--starter", choices=["W01_WHALE", "G01_CAT", "F01_QIAN"], default=None)
 
-    p_edel = sub.add_parser("exp-deliver", help="在当前区块向目标 NPC 交付 3 块鲸鱼小饼干")
-    p_edel.add_argument("--npc", required=True, help="目标 NPC 的 npc_id")
+    p_edel = sub.add_parser("exp-deliver", help="在当前区块向目标 NPC 交付 3 块鲸鱼小饼干（支持直接传姓名或 --npc）")
+    p_edel.add_argument("npc_pos", nargs="?", default=None, help="目标 NPC 的精确姓名或 npc_id（可用 wt.py block --npcs 查询）")
+    p_edel.add_argument("--npc", dest="npc_opt", default=None, help="目标 NPC 的精确姓名或 npc_id（兼容写法）")
 
     p_ecrf = sub.add_parser("exp-craft", help="制作远洋消耗品（VOYAGE_KIT / WHALE_LURE / GOLDEN_LURE / SALT_MINT）")
     p_ecrf.add_argument("--item", choices=["VOYAGE_KIT", "WHALE_LURE", "GOLDEN_LURE", "SALT_MINT"], required=True)
@@ -2359,7 +2360,10 @@ def main() -> None:
         elif args.cmd == "exp-talk":
             res = api_request(base, "POST", "/expedition/npc/talk", {"starter_choice": args.starter}, tok)
         elif args.cmd == "exp-deliver":
-            res = api_request(base, "POST", "/expedition/npc/deliver-cookie", {"npc_id": args.npc}, tok)
+            npc_ref = (args.npc_opt or args.npc_pos or "").strip()
+            if not npc_ref:
+                raise SystemExit("用法: wt.py exp-deliver <NPC姓名或npc_id>（或 --npc <NPC姓名或npc_id>）")
+            res = api_request(base, "POST", "/expedition/npc/deliver-cookie", {"npc_id": npc_ref}, tok)
         elif args.cmd == "exp-craft":
             res = api_request(
                 base,
