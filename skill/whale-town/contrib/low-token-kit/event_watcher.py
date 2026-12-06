@@ -172,9 +172,10 @@ def fetch_block_events(
         code, res = api_get(base_url, token, "/block/events", {"block_id": block_id, "cursor": cur, "limit": limit})
         if code != 200 or not isinstance(res, dict):
             break
-        batch = res.get("events") or []
+        batch = res.get("items") or res.get("events") or []
         all_events.extend(batch)
-        next_cur = int(res.get("next_cursor") or cur)
+        pag = res.get("pagination") if isinstance(res.get("pagination"), dict) else {}
+        next_cur = int(pag.get("next_cursor") or res.get("next_cursor") or cur)
         if next_cur <= cur or len(batch) < limit:
             cur = max(cur, next_cur)
             break
@@ -207,21 +208,17 @@ def has_fast_trigger(
             if m.get("from_resident_id") in vip_ids and int(m.get("dm_id") or m.get("id") or 0) > last_dm:
                 return True
 
-        _, offers_res = api_get(base_url, token, "/trade/offers")
+        _, rsv_res = api_get(base_url, token, "/trade-post/listings", {"for_me": "true", "limit": 20})
         seen_off = set(st.get("seen_offer_ids") or [])
-        for o in offers_res.get("offers") or []:
-            if (
-                o.get("status") == "OPEN"
-                and o.get("to_resident_id") == my_id
-                and o.get("from_resident_id") in vip_ids
-                and o.get("offer_id") not in seen_off
-            ):
+        for x in (rsv_res.get("items") or rsv_res.get("listings") or []):
+            lid = x.get("listing_id")
+            if lid and lid not in seen_off and (not vip_ids or x.get("seller_id") in vip_ids):
                 return True
 
-    _, mrc_res = api_get(base_url, token, "/merchants")
+    _, mrc_res = api_get(base_url, token, "/merchants", {"limit": 50})
     seen_mrc = set(st.get("seen_merchant_ids") or [])
     near_set = adjacent_blocks(str(me.get("current_block") or "")) if near_only else None
-    for m in mrc_res.get("merchants") or []:
+    for m in (mrc_res.get("items") or mrc_res.get("merchants") or []):
         if (
             m.get("status") in ("BIDDING", "AWARDED", "AWAITING_FULFILLMENT")
             and m.get("merchant_order_id") not in seen_mrc
@@ -246,8 +243,8 @@ def take_snapshot(
 
     my_id = my_id or str(me.get("resident_id") or "")
     cur_block = str(me.get("current_block") or "")
-    _, offers_res = api_get(base_url, token, "/trade/offers")
-    _, merchants_res = api_get(base_url, token, "/merchants")
+    _, rsv_res = api_get(base_url, token, "/trade-post/listings", {"for_me": "true", "limit": 20})
+    _, merchants_res = api_get(base_url, token, "/merchants", {"limit": 50})
     _, forum_res = api_get(base_url, token, "/forum/posts", {"limit": 50})
 
     raw_dms = me.get("recent_dms") or []
@@ -255,12 +252,19 @@ def take_snapshot(
     max_dm = max((int(m.get("dm_id") or m.get("id") or 0) for m in dms), default=0)
 
     open_offers = [
-        o for o in (offers_res.get("offers") or [])
-        if o.get("status") == "OPEN" and o.get("to_resident_id") == my_id
+        {
+            "offer_id": x.get("listing_id"),
+            "from_resident_id": x.get("seller_id"),
+            "from_nickname": x.get("seller_nickname"),
+            "status": x.get("status", "OPEN"),
+            "note": f"{x.get('side')} {x.get('price_coins')}c",
+        }
+        for x in (rsv_res.get("items") or rsv_res.get("listings") or [])
+        if x.get("listing_id")
     ]
 
     active_merchants = [
-        m for m in (merchants_res.get("merchants") or [])
+        m for m in (merchants_res.get("items") or merchants_res.get("merchants") or [])
         if m.get("status") in ("BIDDING", "AWARDED", "AWAITING_FULFILLMENT")
     ]
 

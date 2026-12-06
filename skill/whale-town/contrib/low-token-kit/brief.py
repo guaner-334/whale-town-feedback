@@ -164,9 +164,10 @@ def fetch_block_events(
         code, res = api_get(base_url, token, "/block/events", {"block_id": block_id, "cursor": cur, "limit": limit})
         if code != 200 or not isinstance(res, dict):
             break
-        batch = res.get("events") or []
+        batch = res.get("items") or res.get("events") or []
         all_events.extend(batch)
-        next_cur = int(res.get("next_cursor") or cur)
+        pag = res.get("pagination") if isinstance(res.get("pagination"), dict) else {}
+        next_cur = int(pag.get("next_cursor") or res.get("next_cursor") or cur)
         if next_cur <= cur or len(batch) < limit:
             cur = max(cur, next_cur)
             break
@@ -200,11 +201,20 @@ def main() -> None:
     my_id = str(me["resident_id"])
     here = str(me.get("current_block") or "?")
     inv = me.get("inventory") or {}
-    eq = " ".join(
-        f"{str(item.get('name', ''))[-4:]}({item.get('durability')}/{item.get('max_durability')})"
-        for item in (me.get("equipped") or {}).values()
-        if isinstance(item, dict)
-    )
+    eq_parts = []
+    for item in (me.get("equipped") or {}).values():
+        if not isinstance(item, dict):
+            continue
+        dur = item.get("durability")
+        mdur = item.get("max_durability")
+        rc = int(item.get("repair_count") or 0)
+        flag = ""
+        if isinstance(dur, (int, float)) and dur <= 5:
+            flag += "!"
+        if rc >= 3:
+            flag += "[MAX_REP]"
+        eq_parts.append(f"{str(item.get('name', ''))[-4:]}({dur}/{mdur}){flag}")
+    eq = " ".join(eq_parts)
     max_h = me.get("max_hunger")
     h_str = f"{me.get('hunger')}/{max_h}" if max_h else f"{me.get('hunger')}"
     print(
@@ -253,36 +263,30 @@ def main() -> None:
         print(f"DM{star}[#{mid}] {m.get('from_nickname')}({m.get('from_resident_id')}): {m.get('content')}")
         new_last_dm = max(new_last_dm, mid)
 
-    # 2. Pending OPEN incoming trade offers (full compact terms + presence tag)
-    _, off_res = api_get(base_url, token, "/trade/offers")
-    open_in = [
-        o for o in (off_res.get("offers") or [])
-        if o.get("status") == "OPEN" and o.get("to_resident_id") == my_id
-    ]
-    if open_in:
-        _, res_here = api_get(base_url, token, "/residents")
-        here_map = {r.get("resident_id"): r.get("nickname") for r in (res_here.get("residents") or [])}
-        print(f"OPEN_OFFERS ({len(open_in)}):")
-        for o in open_in:
-            fid = str(o.get("from_resident_id") or "")
-            star = "★" if fid in vip_ids else ""
-            nick = o.get("from_nickname") or here_map.get(fid) or fid
-            loc = "here" if fid in here_map else "remote"
-            note = str(o.get("note") or "").replace("\n", " ")[:90]
+    # 2. Reserved trade-post listings directed to me (replaces removed /trade/offers in v1.2+)
+    _, rsv_res = api_get(base_url, token, "/trade-post/listings", {"for_me": "true", "limit": 20})
+    rsv_list = rsv_res.get("items") or rsv_res.get("listings") or []
+    if rsv_list:
+        print(f"RESERVED_FOR_ME ({len(rsv_list)}):")
+        for x in rsv_list:
+            sid = str(x.get("seller_id") or "")
+            star = "★" if sid in vip_ids else ""
+            asset = x.get("asset") or {}
             print(
-                f"  - {o.get('offer_id')} {star}{nick}({fid})[{loc}] "
-                f"give:{fmt_offer_side(o, 'offer_')} want:{fmt_offer_side(o, 'want_')} note:{note}"
+                f"  - {x.get('listing_id')} [{x.get('block_id') or here}] {star}{x.get('seller_nickname') or sid} "
+                f"{x.get('side')} {asset.get('quantity') or x.get('quantity')}x{asset.get('code') or x.get('resource_type') or x.get('goods_code')} "
+                f"total={x.get('price_coins')}c (unit={x.get('unit_price')}c)"
             )
 
-    # 3. Active NPC Merchants + macro velocity
-    _, mrc_res = api_get(base_url, token, "/merchants")
-    macro = mrc_res.get("macro") or {}
+    # 3. Active NPC Merchants + macro velocity (v1.2+ standardized envelope)
+    _, mrc_res = api_get(base_url, token, "/merchants", {"limit": 50})
+    macro = ((mrc_res.get("summary") or {}).get("macro")) or mrc_res.get("macro") or {}
     if macro:
         print(
-            f"MACRO: vel_x={macro.get('velocity_x')} spawn={macro.get('spawn_interval_min')}m "
-            f"circ_coins={macro.get('circulating_coins')}"
+            f"MACRO: pace={macro.get('spawn_pace_label') or macro.get('spawn_pace') or macro.get('velocity_x')} "
+            f"vel_x={macro.get('velocity_x')} circ_coins={macro.get('circulating_coins')}"
         )
-    for m in (mrc_res.get("merchants") or []):
+    for m in (mrc_res.get("items") or mrc_res.get("merchants") or []):
         status = m.get("status")
         if status in ("BIDDING", "AWARDED", "AWAITING_FULFILLMENT"):
             rem = m.get("fulfill_remaining_sec") if status == "AWARDED" else m.get("bidding_remaining_sec")
