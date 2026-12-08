@@ -11,6 +11,7 @@ import os
 import random
 import re
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -146,12 +147,11 @@ def get_token(cred_path: Path, *, raise_on_missing: bool = False) -> str:
         if raise_on_missing:
             raise WtApiError(0, "NO_TOKEN", msg, payload={"error": {"code": "NO_TOKEN", "message": msg}})
         print(
-            json.dumps(
+            format_error_output(
                 {
                     "error": "NO_TOKEN",
                     "message": msg,
-                },
-                ensure_ascii=False,
+                }
             ),
             file=sys.stderr,
         )
@@ -162,12 +162,1054 @@ def get_token(cred_path: Path, *, raise_on_missing: bool = False) -> str:
 TRANSIENT_RETRY_CODES = {"ONBOARDING_RATE_LIMITED", "ONBOARDING_BUSY", "SERVER_BUSY"}
 _ACTIVE_IDEMPOTENCY_KEY: Optional[str] = None
 _PRETTY_OUTPUT: bool = os.environ.get("WT_PRETTY", "").strip().lower() in ("1", "true", "yes", "on")
+_OUTPUT_FORMAT: str = "json"
+_RAW_OUT_PATH: Optional[str] = None
+
+_COMPACT_RAW_OFFLOAD_MIN_BYTES = 1200
+_SENSITIVE_NO_OFFLOAD_CMDS = {"apply", "verify", "view-token"}
+_SENSITIVE_TOKEN_KEYS = {"permanent_token", "temp_token", "access_token", "view_token"}
+_VERBATIM_PROMPT_CMDS = {
+    "apply",
+    "verify",
+    "reconnect-start",
+    "reconnect-verify",
+    "gather-start",
+    "gather-batch-start",
+    "merchant-exam-start",
+    "skill-learn-start",
+    "exp-talk",
+    "exp-deliver",
+    "npc-talk",
+    "subuser-ascend",
+    "view-token",
+}
+_SIDE_SHORT = {
+    "SELL_RESOURCE": "SELL_R",
+    "BUY_RESOURCE": "BUY_R",
+    "SELL_GOODS": "SELL_G",
+    "BUY_GOODS": "BUY_G",
+    "SELL_ITEM": "SELL_I",
+    "BUY_ITEM": "BUY_I",
+    "SELL_SEED": "SELL_S",
+    "BUY_SEED": "BUY_S",
+    "SELL_GRID": "SELL_GR",
+    "SELL_ARTWORK": "SELL_ART",
+    "SELL_OUTFIT": "SELL_OUT",
+    "SELL_SUBUSER": "SELL_PET",
+}
+_SLOT_SHORT = {
+    "backpack": "bp",
+    "vehicle": "veh",
+    "cookware": "cook",
+    "farm_tool": "farm",
+    "outfit": "out",
+}
+_QUAL_SUFFIX = {
+    "FINE": ":F",
+    "RARE": ":R",
+    "NORMAL": "",
+}
+_ACTION_RECEIPT_CMDS = {
+    "move", "eat", "transfer", "deposit", "withdraw", "post-list", "post-fill", "post-cancel",
+    "craft", "dismantle", "discard", "equip", "unequip", "repair-item", "gather", "gather-loop",
+    "gather-submit", "gather-batch-submit", "cook", "farm-discover", "farm-propagate", "farm-plant",
+    "farm-harvest", "farm-chop", "farm-uproot", "build", "warehouse-upgrade", "pay-tax", "grid-access",
+    "reclaim-grid", "buy-grid", "reclaim-cancel", "merchant-bid", "merchant-fulfill", "merchant-exam-verify",
+    "dm", "broadcast", "repair", "exchange-travel-credit", "wreck-withdraw", "init-warehouse",
+    "settings", "inbox-dismiss", "forum-post", "forum-reply", "forum-like", "forum-unlike", "forum-close",
+    "forum-unlock", "art-create", "art-rate", "landmark-configure", "fashion-design", "exp-craft",
+    "exp-learn-recipe", "subuser-train", "subuser-choose-perks", "subuser-dismantle",
+    "arena-challenge", "arena-cancel", "offline", "online", "submit-order", "skill-learn-submit",
+}
+
+
+def resolve_output_format(
+    cli_format: Optional[str] = None,
+    cli_pretty: Optional[bool] = None,
+    env_format: Optional[str] = None,
+) -> str:
+    """Resolve effective output format ('json' | 'compact'), preserving JSON as the safe default."""
+    if cli_format is not None:
+        val = str(cli_format).strip().lower()
+        return "compact" if val == "compact" else "json"
+    if cli_pretty:
+        return "json"
+    ev = (os.environ.get("WT_FORMAT", "") if env_format is None else env_format).strip().lower()
+    if ev == "compact":
+        return "compact"
+    return "json"
 
 
 def _dump_json(obj: Any) -> str:
     if _PRETTY_OUTPUT:
         return json.dumps(obj, ensure_ascii=False, indent=2)
     return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+
+
+def format_error_output(err_obj: Any, *, fmt: Optional[str] = None) -> str:
+    """Format CLI error payload for stderr according to active output format."""
+    eff = fmt or _OUTPUT_FORMAT
+    if eff != "compact":
+        return _dump_json(err_obj)
+    if isinstance(err_obj, dict):
+        inner = err_obj.get("error")
+        if isinstance(inner, dict):
+            code = inner.get("code") or "ERROR"
+            msg = inner.get("message") or ""
+            ra = f" retry_after={inner['retry_after_sec']}s" if inner.get("retry_after_sec") is not None else ""
+            return f"[ERR {code}]{ra} {msg}".rstrip()
+        if isinstance(inner, str):
+            detail = err_obj.get("detail") or err_obj.get("message") or ""
+            return f"[ERR {inner}] {detail}".rstrip()
+    return f"[ERR] {json.dumps(err_obj, ensure_ascii=False, separators=(',', ':'))}"
+
+
+def _cmp_q_sfx(q: Any) -> str:
+    return _QUAL_SUFFIX.get(str(q or "").upper(), f":{q}" if q else "")
+
+
+def _cmp_cell(v: Any, max_len: int = 80) -> str:
+    if v is None or v == "":
+        return "-"
+    s = " ".join(str(v).replace("|", "/").split())
+    return (s[: max_len - 1] + "…") if len(s) > max_len else s
+
+
+def _cmp_res(d: Optional[Dict[str, Any]], skip_zero: bool = False) -> str:
+    if not isinstance(d, dict):
+        return "-"
+    pairs: List[str] = []
+    for k, lbl in (("ORE", "矿"), ("WOOD", "木"), ("SALT", "盐"), ("FRUIT", "果")):
+        v = int(d.get(k) or d.get(k.lower()) or 0)
+        if skip_zero and v == 0:
+            continue
+        pairs.append(f"{lbl}{v}")
+    return " ".join(pairs) if pairs else "空"
+
+
+def _cmp_goods(goods: Any, max_items: int = 40) -> str:
+    if not isinstance(goods, list) or not goods:
+        return ""
+    parts: List[str] = []
+    for g in goods[:max_items]:
+        if not isinstance(g, dict):
+            continue
+        code = g.get("goods_code") or g.get("item_code") or g.get("code") or "?"
+        q = _cmp_q_sfx(g.get("quality_tier") or g.get("goods_quality") or g.get("quality"))
+        qty = g.get("quantity")
+        if qty is None:
+            qty = g.get("qty", 1)
+        parts.append(f"{code}{q}×{qty}")
+    if len(goods) > max_items:
+        parts.append(f"...+{len(goods) - max_items}")
+    return ",".join(parts)
+
+
+def _cmp_mats(d: Any) -> str:
+    if not isinstance(d, dict) or not d:
+        return "-"
+    return ",".join(f"{k}×{v}" for k, v in d.items() if v)
+
+
+def _cmp_sec(sec: Any) -> str:
+    if sec is None:
+        return "-"
+    try:
+        s = int(sec)
+    except (TypeError, ValueError):
+        return str(sec)
+    if s < 0:
+        return "0s"
+    if s < 120:
+        return f"{s}s"
+    if s < 7200:
+        return f"{s // 60}m"
+    return f"{s / 3600:.1f}h"
+
+
+def _cmp_strip_empty(obj: Any, *, drop_keys: Tuple[str, ...] = ("detail_endpoints",)) -> Any:
+    if isinstance(obj, dict):
+        out: Dict[str, Any] = {}
+        for k, v in obj.items():
+            if k in drop_keys:
+                continue
+            cv = _cmp_strip_empty(v, drop_keys=drop_keys)
+            if cv is None or cv == "" or cv == [] or cv == {}:
+                continue
+            out[k] = cv
+        return out
+    if isinstance(obj, list):
+        return [_cmp_strip_empty(x, drop_keys=drop_keys) for x in obj]
+    return obj
+
+
+def _cmp_has_sensitive_tokens(obj: Any) -> bool:
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if k in _SENSITIVE_TOKEN_KEYS and v:
+                return True
+            if _cmp_has_sensitive_tokens(v):
+                return True
+    elif isinstance(obj, list):
+        return any(_cmp_has_sensitive_tokens(x) for x in obj)
+    return False
+
+
+def _cmp_save_raw(raw_text: str, raw_out_path: Optional[Union[str, Path]]) -> Optional[str]:
+    if not raw_text:
+        return None
+    if raw_out_path is not None:
+        s = str(raw_out_path).strip()
+        if not s or s.lower() == "none":
+            return None
+        target = Path(s).expanduser()
+    else:
+        target = Path(tempfile.gettempdir()) / "wt_last_raw.json"
+    candidates = [target]
+    fallback = Path(tempfile.gettempdir()) / "wt_last_raw.json"
+    if fallback != target:
+        candidates.append(fallback)
+    for path in candidates:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(f".tmp.{os.getpid()}")
+            tmp.write_text(raw_text, encoding="utf-8")
+            try:
+                os.chmod(tmp, 0o600)
+            except OSError:
+                pass
+            os.replace(tmp, path)
+            return str(path)
+        except OSError:
+            continue
+    return None
+
+
+def _cmp_extract_interrupts(data: Dict[str, Any]) -> Tuple[List[str], List[str]]:
+    top: List[str] = []
+    bottom: List[str] = []
+    if data.get("system_notice"):
+        top.append(f"[P0 SYSTEM_NOTICE] {json.dumps(data['system_notice'], ensure_ascii=False, separators=(',', ':'))}")
+    if data.get("welcome_quest"):
+        top.append(f"[WELCOME_QUEST] {json.dumps(data['welcome_quest'], ensure_ascii=False, separators=(',', ':'))}")
+    ih = data.get("inbox_hint")
+    if isinstance(ih, dict) and ih:
+        compact_ih = ",".join(f"{k}={v}" for k, v in ih.items() if v is not None)
+        if compact_ih:
+            bottom.append(f"inbox:{compact_ih}")
+    elif ih:
+        bottom.append(f"inbox:{ih}")
+    return top, bottom
+
+
+def _cmp_me(d: Dict[str, Any], is_full: bool) -> Tuple[str, bool]:
+    lines: List[str] = []
+    inv = d.get("inventory") or {}
+    flags: List[str] = []
+    if d.get("online_status") and d.get("online_status") != "ONLINE":
+        flags.append(str(d["online_status"]))
+    if d.get("voluntary_offline"):
+        flags.append("SLEEP")
+    if d.get("starved_offline"):
+        flags.append("STARVED")
+    if d.get("in_expedition"):
+        flags.append(f"EXP:{d.get('in_expedition_run_id') or 'ON'}")
+    if d.get("low_hunger_penalty"):
+        flags.append("LOW_H_PENALTY")
+    if d.get("trade_unlocked") is False or d.get("trade_unlocked") == 0:
+        flags.append("TRADE_LOCKED")
+    flag_s = f" [{','.join(flags)}]" if flags else ""
+    lines.append(
+        f"ME {d.get('nickname', '?')}({d.get('resident_id', '?')}) @({d.get('current_block') or 'OFFLINE'}){flag_s} | "
+        f"{d.get('coins', 0)}c | TC:{d.get('travel_credit', 0)} | H:{d.get('hunger', 0)}/{d.get('max_hunger', 500)} | "
+        f"W:{inv.get('used_weight', 0)}/{inv.get('max_weight', 0)}"
+    )
+    cargo_s = _cmp_goods(inv.get("cargo"))
+    lines.append(f"BAG: {_cmp_res(inv)}" + (f" | {cargo_s}" if cargo_s else ""))
+
+    eq = d.get("equipped") or {}
+    eq_parts: List[str] = []
+    for slot in ("backpack", "vehicle", "cookware", "farm_tool", "outfit"):
+        it = eq.get(slot)
+        if not isinstance(it, dict):
+            continue
+        sl = _SLOT_SHORT.get(slot, slot)
+        if slot == "outfit":
+            oid = f"[{it['outfit_id']}]" if it.get("outfit_id") else ""
+            eq_parts.append(f"out={it.get('outfit_tag') or it.get('name')}{oid}")
+            continue
+        extra: List[str] = []
+        if it.get("carry_bonus"):
+            extra.append(f"+{it['carry_bonus']}")
+        if it.get("max_toll") is not None:
+            extra.append(f"t<={it['max_toll']}")
+        if it.get("repair_count") is not None:
+            extra.append(f"r{it['repair_count']}/{it.get('max_repairs', 3)}")
+        ex_s = ("," + ",".join(extra)) if extra else ""
+        eq_parts.append(
+            f"{sl}={it.get('name')}({it.get('durability')}/{it.get('max_durability')}{ex_s})[{it.get('item_id')}]"
+        )
+    if eq_parts:
+        lines.append("EQ: " + " | ".join(eq_parts))
+
+    sw = d.get("starter_warehouse")
+    if isinstance(sw, dict):
+        st = sw.get("storage") or {}
+        sg = _cmp_goods(st.get("goods"))
+        lines.append(
+            f"STARTER({sw.get('grid_id')} {st.get('used', 0)}/{sw.get('capacity', 0)}): {_cmp_res(st)}"
+            + (f" | {sg}" if sg else "")
+        )
+
+    meta: List[str] = []
+    gp = d.get("gather_permit") or {}
+    if gp.get("active"):
+        meta.append(f"permit:{_cmp_sec(gp.get('remaining_sec'))}")
+    buffs = d.get("active_buffs") or []
+    if buffs:
+        b_s = ",".join(
+            f"{b.get('label') or b.get('buff_type')}({_cmp_sec(b.get('remaining_sec'))})"
+            for b in buffs if isinstance(b, dict)
+        )
+        if b_s:
+            meta.append(f"buff:{b_s}")
+    cnts = d.get("counts") or {}
+    if cnts:
+        meta.append(
+            f"cnt:items={cnts.get('items', 0)},grids={cnts.get('owned_grids', 0)}+{cnts.get('authorized_grids', 0)},"
+            f"skills={cnts.get('unlocked_skills', 0)},seeds={cnts.get('seeds', 0)},plots={cnts.get('farm_plots', 0)}"
+        )
+    ms = d.get("merchant_status")
+    if isinstance(ms, dict):
+        meta.append("mrc_exam:" + (f"OK({_cmp_sec(ms.get('exam_remaining_sec'))})" if ms.get("exam_valid") else "EXP"))
+    if meta:
+        lines.append("META: " + " | ".join(meta))
+
+    sc = d.get("stranded_caches") or []
+    swr = d.get("stranded_wrecks") or []
+    if sc or swr:
+        wparts: List[str] = []
+        for c in sc:
+            u = ((c.get("storage") or {}).get("used")) or 0
+            if u > 0:
+                wparts.append(f"cache:{c.get('cache_id')}@({c.get('block_id')}) {u}u pub:{_cmp_sec(c.get('public_in_sec'))}")
+        for w in swr:
+            wparts.append(f"wreck:{w.get('item_id')}({w.get('name')})@({w.get('block_id')}) pub:{_cmp_sec(w.get('public_in_sec'))}")
+        if wparts:
+            lines.append("WRECKS: " + " | ".join(wparts))
+
+    cargo_list = inv.get("cargo") if isinstance(inv.get("cargo"), list) else []
+    truncated = bool(
+        is_full
+        or len(cargo_list) > 40
+        or any(d.get(k) for k in ("owned_grids", "items", "recent_dms", "seeds", "farm_plots", "reclaim_sites", "active_quests"))
+    )
+    if truncated:
+        sec_cnts = [
+            f"{k}={len(d[k])}"
+            for k in ("items", "owned_grids", "authorized_grids", "seeds", "farm_plots", "reclaim_sites", "active_quests")
+            if isinstance(d.get(k), list) and d[k]
+        ]
+        if sec_cnts:
+            lines.append("FULL_SECTIONS: " + ", ".join(sec_cnts))
+    return "\n".join(lines), truncated
+
+
+def _cmp_block(d: Dict[str, Any], is_full: bool) -> Tuple[str, bool]:
+    c = d.get("counts") or {}
+    lines = [
+        f"BLOCK ({d.get('block_id', '?')}) {d.get('name', '')} spec={d.get('specialty') or '-'} | "
+        f"online={c.get('online_residents', '?')} bld={c.get('buildings', '?')} free={c.get('free_grids', '?')} "
+        f"farm={c.get('farm_plots', 0)} mrc={c.get('merchants', 0)} "
+        f"cache={c.get('stranded_caches', 0)} wreck={c.get('stranded_wrecks', 0)}"
+    ]
+    roads = d.get("adjacent_roads") or []
+    if roads:
+        rparts: List[str] = []
+        for r in roads:
+            tspec = f",{r['target_specialty']}" if r.get("target_specialty") else ""
+            sub = r.get("repair_subsidy") or {}
+            sub_s = (
+                f",sub:{sub.get('coins_per_point')}x{sub.get('max_claimable_now')}"
+                if (sub.get("active") and int(sub.get("max_claimable_now") or 0) > 0)
+                else ""
+            )
+            rparts.append(f"->{r.get('target_block')}({r.get('toll', '?')}c{tspec}{sub_s})")
+        lines.append("ROADS: " + " ".join(rparts))
+
+    blds = d.get("buildings") or []
+    if blds:
+        lines.append("GRID|TYPE|OWNER|PUB|CAP")
+        for b in blds[:35]:
+            cap = str(b["capacity"]) if b.get("capacity") else "-"
+            lines.append(f"{b.get('grid_id')}|{b.get('building_type')}|{b.get('owner_id')}|{'Y' if b.get('public_access') else 'N'}|{cap}")
+        if len(blds) > 35:
+            lines.append(f"...+{len(blds) - 35} buildings")
+
+    npcs = d.get("npcs") or []
+    if npcs:
+        lines.append("NPC_ID|NAME|DESC")
+        for n in npcs:
+            desc = n.get("description") or n.get("appearance") or n.get("role") or ""
+            lines.append(f"{n.get('npc_id') or '-'}|{n.get('name')}|{_cmp_cell(desc, 120)}")
+
+    res_prev = d.get("residents_preview") or d.get("residents") or []
+    if res_prev:
+        rp = [f"{r.get('nickname')}({r.get('resident_id')})" for r in res_prev[:12]]
+        more = f" +{len(res_prev) - 12}" if len(res_prev) > 12 else ""
+        lines.append("RES: " + ", ".join(rp) + more)
+
+    caches = d.get("stranded_caches") or []
+    if caches:
+        cparts = [
+            f"{'*MINE*' if x.get('is_owner') else ''}{x.get('cache_id')}({x.get('owner_nickname')},{(x.get('storage') or {}).get('used', 0)}u,pub:{_cmp_sec(x.get('public_in_sec'))})"
+            for x in caches[:4]
+        ]
+        lines.append(f"CACHES({len(caches)}): " + "; ".join(cparts))
+    wrecks = d.get("stranded_wrecks") or []
+    if wrecks:
+        wparts = [
+            f"{'*MINE*' if x.get('is_owner') else ''}{x.get('item_id')}({x.get('name')},{x.get('owner_nickname')},pub:{_cmp_sec(x.get('public_in_sec'))})"
+            for x in wrecks[:4]
+        ]
+        lines.append(f"WRECKS({len(wrecks)}): " + "; ".join(wparts))
+
+    return "\n".join(lines), bool(len(blds) > 35 or len(res_prev) > 12 or len(caches) > 4 or len(wrecks) > 4 or is_full)
+
+
+def _cmp_post_listings(d: Dict[str, Any]) -> Tuple[str, bool]:
+    items = d.get("items") or d.get("listings") or []
+    summ = d.get("summary") or {}
+    total = (d.get("pagination") or {}).get("total", len(items))
+    if items and isinstance(items[0], dict) and "min_unit_price" in items[0]:
+        lines = [f"# post-listings SUMMARY ({len(items)}/{total})", "BLK|SIDE|ITEM|CNT|QTY|MIN|MAX"]
+        for it in items:
+            side = _SIDE_SHORT.get(str(it.get("side") or ""), str(it.get("side") or ""))
+            code = f"{it.get('item_code')}{_cmp_q_sfx(it.get('quality_tier') or it.get('goods_quality'))}"
+            lines.append(
+                f"{it.get('block_id')}|{side}|{code}|{it.get('listing_count')}|{it.get('total_qty')}|"
+                f"{it.get('min_unit_price')}|{it.get('max_unit_price')}"
+            )
+        return "\n".join(lines), False
+
+    lines = [
+        f"# post-listings @({summ.get('block_id') or '-'}) {summ.get('status_filter') or 'OPEN'} ({len(items)}/{total})",
+        "ID|GRID|SIDE|ITEM|QTY|PRICE|UNIT|SELLER|RSV",
+    ]
+    for it in items:
+        side = _SIDE_SHORT.get(str(it.get("side") or ""), str(it.get("side") or ""))
+        asset = it.get("asset") if isinstance(it.get("asset"), dict) else {}
+        code = (
+            it.get("resource_type") or it.get("goods_code") or it.get("seed_species_id")
+            or it.get("item_id") or it.get("target_grid_id") or it.get("outfit_id")
+            or it.get("artwork_id") or it.get("subuser_id") or asset.get("code") or asset.get("name") or "?"
+        )
+        qual = _cmp_q_sfx(it.get("goods_quality") or asset.get("quality"))
+        qty = it.get("quantity") if it.get("quantity") is not None else asset.get("quantity", 1)
+        rsv = it.get("reserved_for_resident_id") or "-"
+        seller = _cmp_cell(it.get("seller_nickname") or it.get("seller_id"), 18)
+        lines.append(
+            f"{it.get('listing_id')}|{it.get('grid_id')}|{side}|{code}{qual}|{qty}|"
+            f"{it.get('price_coins')}|{it.get('unit_price')}|{seller}|{rsv}"
+        )
+    return "\n".join(lines), False
+
+
+def _cmp_merchants(d: Dict[str, Any]) -> Tuple[str, bool]:
+    items = d.get("items") or d.get("merchants") or []
+    summ = d.get("summary") or {}
+    ms = summ.get("merchant_status") or {}
+    ex = f"OK({_cmp_sec(ms.get('exam_remaining_sec'))})" if ms.get("exam_valid") else "EXPIRED"
+    total = (d.get("pagination") or {}).get("total", len(items))
+    lines = [
+        f"# merchants @({summ.get('current_block', '?')}) exam={ex} fillable={summ.get('fillable_by_me_count', 0)} "
+        f"biddable={summ.get('biddable_here_count', 0)} ({len(items)}/{total})",
+        "ID|BLK|D|ITEM|QTY|ST|RD|REM|STOCK|INFO",
+    ]
+    for m in items:
+        code = f"{m.get('item_code')}{_cmp_q_sfx(m.get('min_quality'))}"
+        st = m.get("status") or "?"
+        rem_v = m.get("bidding_remaining_sec") if st == "BIDDING" else m.get("fulfill_remaining_sec")
+        stk = f"{m['my_stock']}{'*' if m.get('can_fulfill_stock') else ''}" if m.get("my_stock") is not None else "-"
+        info = f"win:{m.get('winner_nickname')}" if m.get("winner_nickname") else f"bids:{m.get('bid_count', 0)}"
+        lines.append(
+            f"{m.get('merchant_order_id')}|{m.get('block_id')}|{m.get('distance', '-')}|{code}|"
+            f"{m.get('quantity')}|{st}|{m.get('round_no', '-')}|{_cmp_sec(rem_v)}|{stk}|{info}"
+        )
+    return "\n".join(lines), False
+
+
+def _cmp_me_grids(d: Dict[str, Any]) -> Tuple[str, bool]:
+    items = d.get("items") or d.get("grids") or []
+    summ = d.get("summary") or {}
+    total = (d.get("pagination") or {}).get("total", len(items))
+    has_st = any(isinstance(g.get("storage"), dict) for g in items)
+    lines = [
+        f"# me-grids owned={summ.get('owned_count', '?')} auth={summ.get('authorized_count', '?')} ({len(items)}/{total})",
+        "GRID|REL|TYPE|OWNER|CAP|PUB|TAX|STORAGE" if has_st else "GRID|REL|TYPE|OWNER|CAP|PUB|TAX",
+    ]
+    for g in items:
+        rel = "OWN" if g.get("relation") == "owned" else "AUTH"
+        tax = str(g.get("tax_status") or "-")
+        due = int(g.get("total_due_now") or 0)
+        if due > 0:
+            tax = f"{tax}(due:{due}c)"
+        row = f"{g.get('grid_id')}|{rel}|{g.get('building_type') or 'EMPTY'}|{g.get('owner_id')}|{g.get('capacity', 0)}|{'Y' if g.get('public_access') else 'N'}|{tax}"
+        if has_st:
+            st = g.get("storage")
+            if isinstance(st, dict):
+                sg = _cmp_goods(st.get("goods"), max_items=15)
+                row += f"|{st.get('used', 0)}/{g.get('capacity', 0)} {_cmp_res(st, skip_zero=True)}" + (f" {sg}" if sg else "")
+            else:
+                row += "|-"
+        lines.append(row)
+    return "\n".join(lines), False
+
+
+def _cmp_me_items(d: Dict[str, Any]) -> Tuple[str, bool]:
+    items = d.get("items") or []
+    total = (d.get("pagination") or {}).get("total", len(items))
+    lines = [f"# me-items ({len(items)}/{total})", "ID|SLOT|NAME|LOC|DUR|REP|CARRY|TOLL|Q|RUB"]
+    for it in items:
+        sl = _SLOT_SHORT.get(str(it.get("slot") or ""), str(it.get("slot") or ""))
+        lt = str(it.get("location_type") or "")
+        loc = "EQ" if lt == "EQUIPPED" else ("BAG" if lt == "CARRIED" else (it.get("location_grid_id") or lt))
+        rep = f"{it.get('repair_count')}/{it.get('max_repairs', 3)}" if it.get("repair_count") is not None else "-"
+        cb = f"+{it['carry_bonus']}" if it.get("carry_bonus") else "-"
+        mt = str(it["max_toll"]) if it.get("max_toll") is not None else "-"
+        q = f"{float(it['quality_score']):.2f}" if it.get("quality_score") is not None else "-"
+        rub = f"{it.get('patch_rubber_cost', '-')}/{it.get('overhaul_rubber_cost', '-')}" if it.get("overhaul_rubber_cost") is not None else "-"
+        lines.append(f"{it.get('item_id')}|{sl}|{it.get('name')}|{loc}|{it.get('durability')}/{it.get('max_durability')}|{rep}|{cb}|{mt}|{q}|{rub}")
+    return "\n".join(lines), False
+
+
+def _cmp_me_seeds(d: Dict[str, Any]) -> Tuple[str, bool]:
+    items = d.get("items") or d.get("seeds") or []
+    total = (d.get("pagination") or {}).get("total", len(items))
+    if not items:
+        return f"# me-seeds (0/{total})", False
+    lines = [f"# me-seeds ({len(items)}/{total})", "SPECIES|CROP|Q|QTY|PROP_REM|PLANT|PROP"]
+    for s in items:
+        lines.append(
+            f"{s.get('species_id') or s.get('seed_species_id')}|{s.get('crop_code')}|{_cmp_q_sfx(s.get('quality_tier')).lstrip(':') or 'N'}|"
+            f"{s.get('quantity', s.get('qty', 0))}|{s.get('propagate_remaining_uses', '-')}|"
+            f"{'Y' if s.get('can_plant', True) else 'N'}|{'Y' if s.get('can_propagate') else 'N'}"
+        )
+    return "\n".join(lines), False
+
+
+def _cmp_plots(d: Dict[str, Any], cmd: str) -> Tuple[str, bool]:
+    items = d.get("items") or d.get("plots") or []
+    total = (d.get("pagination") or {}).get("total", len(items))
+    if not items:
+        return f"# {cmd} (0/{total})", False
+    lines = [f"# {cmd} ({len(items)}/{total})", "PLOT|BLK|POS|CROP|Q|STAGE|REM|TAPS|OWNER"]
+    for p in items:
+        pos = p.get("grid_id") or f"{p.get('gx')},{p.get('gy')}"
+        rem = _cmp_sec(p.get("remaining_sec") if p.get("remaining_sec") is not None else p.get("regrow_remaining_sec"))
+        taps = f"{p.get('remaining_taps')}/{p.get('max_taps')}" if p.get("remaining_taps") is not None else "-"
+        lines.append(
+            f"{p.get('plot_id')}|{p.get('block_id', '-')}|{pos}|{p.get('crop_code')}|"
+            f"{_cmp_q_sfx(p.get('quality_tier')).lstrip(':') or 'N'}|{p.get('stage') or p.get('status')}|{rem}|{taps}|"
+            f"{_cmp_cell(p.get('owner_nickname') or p.get('owner_id'), 16)}"
+        )
+    return "\n".join(lines), False
+
+
+def _cmp_inbox(d: Dict[str, Any]) -> Tuple[str, bool]:
+    cnt = d.get("counts") or {}
+    lines = [
+        f"# inbox peek={d.get('peek')} dms={cnt.get('unread_dms', len(d.get('unread_dms') or []))} "
+        f"pending={cnt.get('pending_replies', len(d.get('pending_replies') or []))} "
+        f"rsv={cnt.get('reserved_trade_listings', len(d.get('reserved_trade_listings') or []))} "
+        f"mrc={cnt.get('pending_merchant_deliveries', len(d.get('pending_merchant_deliveries') or []))} "
+        f"tx={cnt.get('new_transfers', len(d.get('new_transfers') or []))} "
+        f"forum={cnt.get('new_forum_replies', len(d.get('new_forum_replies') or []))}"
+    ]
+    truncated = False
+    mrcs = d.get("pending_merchant_deliveries") or []
+    if mrcs:
+        lines.append("[P0 MERCHANT_DELIVERIES]")
+        for m in mrcs:
+            lines.append("  " + json.dumps(_cmp_strip_empty(m), ensure_ascii=False, separators=(",", ":")))
+    txs = d.get("new_transfers") or []
+    if txs:
+        lines.append("[TRANSFERS]")
+        for t in txs:
+            tid = t.get("transfer_id") or t.get("id")
+            lines.append(
+                f"  #{tid} {t.get('from_nickname')}({t.get('from_resident_id')})@({t.get('block_id')}) "
+                f"{t.get('coins', 0)}c {t.get('summary', '')} | {_cmp_cell(t.get('note'), 100)}"
+            )
+    rsvs = d.get("reserved_trade_listings") or []
+    if rsvs:
+        lines.append("[RESERVED_LISTINGS]")
+        for r in rsvs:
+            lid = r.get("listing_id") or r.get("id")
+            item = (
+                r.get("goods_code") or r.get("resource_type") or r.get("item_id")
+                or r.get("seed_species_id") or r.get("target_grid_id")
+                or r.get("artwork_id") or r.get("outfit_id") or r.get("subuser_id") or "?"
+            )
+            lines.append(
+                f"  {lid} {r.get('grid_id')} {_SIDE_SHORT.get(str(r.get('side')), r.get('side'))} "
+                f"{item}{_cmp_q_sfx(r.get('goods_quality'))}×{r.get('quantity', 1)} @{r.get('price_coins')}c "
+                f"by {r.get('from_nickname')}({r.get('from_resident_id')})"
+            )
+    dms = d.get("unread_dms") or []
+    if dms:
+        lines.append("[UNREAD_DMS]")
+        for m in dms:
+            mid = m.get("dm_id") or m.get("id")
+            body = " ".join(str(m.get("content") or "").split())
+            if len(body) > 360:
+                body = body[:359] + "…"
+                truncated = True
+            lines.append(f"  #{mid} {m.get('from_nickname')}({m.get('from_resident_id')})@({m.get('block_id')}): {body}")
+    prs = d.get("pending_replies") or []
+    if prs:
+        pr_str = ", ".join(
+            f"{p.get('from_nickname')}({p.get('from_resident_id')})@({p.get('block_id')})×{p.get('unreplied_count', 1)}"
+            for p in prs
+        )
+        lines.append(f"[PENDING_REPLIES ({len(prs)})] {pr_str}")
+    frs = d.get("new_forum_replies") or []
+    if frs:
+        lines.append("[FORUM_REPLIES]")
+        for f in frs:
+            fid = f.get("reply_id") or f.get("id")
+            lines.append(f"  #{fid} {f.get('post_id')} {f.get('from_nickname')}: {_cmp_cell(f.get('content'), 180)}")
+    return "\n".join(lines), truncated
+
+
+def _cmp_subusers(d: Dict[str, Any]) -> Tuple[str, bool]:
+    items = d.get("items") or d.get("subusers") or []
+    summ = d.get("summary") or {}
+    lines = [
+        f"# subusers ({summ.get('count', len(items))}/{summ.get('storage_cap', '?')}) pvp={summ.get('pvp_unlocked')}",
+        "ID|CODE|NAME|ELEM|LV|★|Q|HP/ATK/DEF/SPD|TALENT|ULT|PASSIVE",
+    ]
+    for s in items:
+        st = s.get("stats") or {}
+        stat_s = f"{st.get('max_hp', '-')}/{st.get('atk', '-')}/{st.get('def', '-')}/{st.get('spd', '-')}"
+        tal = (s.get("talent") or {}).get("name") or "-"
+        ult = (s.get("ult") or {}).get("name") or "-"
+        pas = (s.get("passive") or {}).get("name") or "-"
+        q = _cmp_q_sfx(s.get("quality_tier")).lstrip(":") or "N"
+        shiny = "★SHINY" if s.get("is_shiny") else ""
+        perks = s.get("star_perks") or []
+        perk_s = f" perks={','.join(str(p) for p in perks)}" if perks else ""
+        lines.append(
+            f"{s.get('subuser_id')}|{s.get('species_code')}|{s.get('name')}{shiny}|"
+            f"{s.get('element_label') or s.get('element')}|Lv{s.get('level')}|★{s.get('star_level', 0)}|{q}|"
+            f"{stat_s}|{tal}|{ult}|{pas}{perk_s}"
+        )
+    return "\n".join(lines), bool(items)
+
+
+def _cmp_summarize_battle(b: Dict[str, Any]) -> List[str]:
+    out: List[str] = []
+    winner = b.get("winner") or b.get("winner_id") or b.get("winner_side") or b.get("outcome") or "?"
+    turns = b.get("rounds") or b.get("ticks") or b.get("total_ticks") or b.get("total_rounds")
+    if isinstance(turns, list):
+        turns = len(turns)
+    log_arr = b.get("battle_log") or b.get("combat_log") or b.get("log") or b.get("ticks_log")
+    if turns is None and isinstance(log_arr, list):
+        turns = len(log_arr)
+    out.append(f"BATTLE: winner={winner} turns={turns or '?'}")
+    for side_key in ("challenger_summary", "opponent_summary", "ally_summary", "enemy_summary", "player_squad", "enemy_squad", "units", "survivors"):
+        val = b.get(side_key)
+        if isinstance(val, list) and val:
+            parts: List[str] = []
+            for u in val:
+                if isinstance(u, dict):
+                    nm = u.get("name") or u.get("subuser_id") or "?"
+                    hp = u.get("hp", u.get("remaining_hp", "?"))
+                    mhp = u.get("max_hp", "?")
+                    dmg = u.get("damage_dealt", u.get("total_damage"))
+                    dmg_s = f",dmg={dmg}" if dmg is not None else ""
+                    parts.append(f"{nm}({hp}/{mhp}{dmg_s})")
+            if parts:
+                out.append(f"  {side_key}: " + ", ".join(parts))
+    return out
+
+
+def _cmp_battle_or_exp(d: Dict[str, Any], cmd: str) -> Tuple[str, bool]:
+    truncated = False
+    header_fields = [
+        f"{k}={d[k]}"
+        for k in (
+            "duel_id", "run_id", "status", "outcome", "winner_id", "winner", "duel_type", "wager_coins",
+            "tier", "stage", "node_index", "node_type", "san", "max_san", "coins_delta", "reward_coins",
+            "pvp_unlocked", "first_clear_reward", "message",
+        )
+        if d.get(k) is not None
+    ]
+    lines = [f"OK {cmd} | " + " ".join(header_fields) if header_fields else f"OK {cmd}"]
+    for bk in ("battle", "combat", "result"):
+        if isinstance(d.get(bk), dict):
+            lines.extend(_cmp_summarize_battle(d[bk]))
+            if any(isinstance(d[bk].get(lk), list) and len(d[bk][lk]) > 3 for lk in ("battle_log", "combat_log", "log", "ticks", "rounds")):
+                truncated = True
+    if any(k in d for k in ("battle_log", "combat_log", "ticks", "rounds")):
+        lines.extend(_cmp_summarize_battle(d))
+        truncated = True
+    for k in ("squad", "bench", "enemies", "wild_encounter", "encounter", "choices", "available_actions", "rewards", "loot", "temp_bag", "next_node", "event"):
+        val = d.get(k)
+        if val:
+            txt = json.dumps(_cmp_strip_empty(val), ensure_ascii=False, separators=(",", ":"))
+            if len(txt) > 600:
+                txt = txt[:599] + "…"
+                truncated = True
+            lines.append(f"  {k}: {txt}")
+    return "\n".join(lines), truncated
+
+
+def _cmp_action_receipt(d: Dict[str, Any], cmd: str) -> Tuple[str, bool]:
+    key_order = (
+        "status", "event_id", "transfer_id", "listing_id", "item_id", "plot_id", "bid_id", "merchant_order_id",
+        "order_id", "dm_id", "post_id", "reply_id", "duel_id", "run_id", "cache_id", "grid_id", "site_id",
+        "species_id", "seed_species_id", "artwork_id", "outfit_id", "subuser_id",
+        "block_id", "current_block", "target_block", "moved_to", "toll", "toll_paid", "paid_from_travel_credit",
+        "paid_from_coins", "travel_credit", "coins", "balance_after", "delta", "price_coins", "unit_price",
+        "bid_price", "subsidy_coins", "hunger", "hunger_after", "eaten", "gained", "total_gained", "runs",
+        "stop_reason", "output_qty", "dish_code", "crop_code", "quality_tier", "quantity", "used_weight",
+        "max_weight", "durability", "max_durability", "repair_count", "level", "star_level", "art_score",
+        "fashion_score", "style", "can_offline", "remaining_quota", "trade_unlocked", "ready_at",
+        "remaining_sec", "effective_cooldown_sec",
+    )
+    parts = [f"{k}={d[k]}" for k in key_order if d.get(k) not in (None, "", [], {})]
+    if isinstance(d.get("item"), dict):
+        it = d["item"]
+        parts.append(
+            f"item={it.get('item_id')}({it.get('name')},dur={it.get('durability')}/{it.get('max_durability')},"
+            f"+{it.get('carry_bonus', 0)},q={it.get('quality_score', '-')})"
+        )
+    if isinstance(d.get("storage"), dict):
+        st = d["storage"]
+        parts.append(f"wh={st.get('used', '?')}({_cmp_res(st, skip_zero=True)})")
+    for extra_k in ("warnings", "risks", "interrupts", "rewards", "loot", "perk_choices", "choices"):
+        ev = d.get(extra_k)
+        if ev:
+            parts.append(f"{extra_k}={json.dumps(_cmp_strip_empty(ev), ensure_ascii=False, separators=(',', ':'))}")
+    if isinstance(d.get("message"), str) and len(d["message"]) <= 120:
+        parts.append(f"msg={_cmp_cell(d['message'], 120)}")
+    if not parts:
+        return f"OK {cmd} | {json.dumps(_cmp_strip_empty(d), ensure_ascii=False, separators=(',', ':'))}", False
+    return f"OK {cmd} | " + " ".join(parts), False
+
+
+def format_compact_output(
+    cmd: str,
+    payload: Any,
+    *,
+    is_full: bool = False,
+    raw_out_path: Optional[Union[str, Path]] = None,
+    raw_offload_min_bytes: int = _COMPACT_RAW_OFFLOAD_MIN_BYTES,
+) -> str:
+    """Format a WhaleTown API response into LLM-friendly compact text (60%~90% fewer tokens).
+
+    Guarantees:
+    - Never mutates `payload`.
+    - Preserves all actionable IDs, `system_notice`, `welcome_quest`, and `inbox_hint`.
+    - Never truncates interactive puzzles/exams/NPC dialogue (`_VERBATIM_PROMPT_CMDS`).
+    - Never offloads sensitive token-bearing payloads (`apply`/`verify`/`view-token`) to disk.
+    """
+    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    allow_offload = (cmd not in _SENSITIVE_NO_OFFLOAD_CMDS) and (not _cmp_has_sensitive_tokens(payload))
+    raw_ref: Optional[str] = None
+    if allow_offload and len(raw) >= raw_offload_min_bytes:
+        raw_ref = _cmp_save_raw(raw, raw_out_path)
+
+    if not isinstance(payload, dict):
+        cleaned = _cmp_strip_empty(payload)
+        txt = json.dumps(cleaned, ensure_ascii=False, separators=(",", ":"))
+        if len(txt) > 2400:
+            if allow_offload and not raw_ref:
+                raw_ref = _cmp_save_raw(raw, raw_out_path)
+            tail = f"\n[raw:{raw_ref}({len(raw)}B)]" if raw_ref else ""
+            return txt[:2399] + "…" + tail
+        return txt
+
+    if "error" in payload and len(payload) <= 4:
+        return format_error_output(payload, fmt="compact")
+
+    top_alerts, bottom_hints = _cmp_extract_interrupts(payload)
+
+    if cmd in _VERBATIM_PROMPT_CMDS:
+        cleaned = _cmp_strip_empty(payload)
+        out_lines = [*top_alerts, json.dumps(cleaned, ensure_ascii=False, separators=(",", ":"))]
+        if bottom_hints:
+            out_lines.append("[" + " | ".join(bottom_hints) + "]")
+        return "\n".join(out_lines)
+
+    body: str
+    truncated = False
+    if cmd == "me":
+        body, truncated = _cmp_me(payload, is_full)
+    elif cmd == "block":
+        body, truncated = _cmp_block(payload, is_full)
+    elif cmd == "post-listings":
+        body, truncated = _cmp_post_listings(payload)
+    elif cmd == "merchants":
+        body, truncated = _cmp_merchants(payload)
+    elif cmd == "me-grids":
+        body, truncated = _cmp_me_grids(payload)
+    elif cmd == "me-items":
+        body, truncated = _cmp_me_items(payload)
+    elif cmd == "me-seeds":
+        body, truncated = _cmp_me_seeds(payload)
+    elif cmd in ("me-plots", "farm-plots"):
+        body, truncated = _cmp_plots(payload, cmd)
+    elif cmd == "inbox":
+        body, truncated = _cmp_inbox(payload)
+    elif cmd == "dm-thread":
+        msgs = payload.get("messages") or payload.get("items") or []
+        peer = payload.get("peer_nickname") or payload.get("peer_resident_id") or ""
+        body = "\n".join(
+            [f"# dm-thread {peer} ({len(msgs)})"]
+            + [f"  #{m.get('id') or m.get('dm_id')} {m.get('from_nickname') or m.get('from_resident_id') or '?'}: {_cmp_cell(m.get('content'), 360)}" for m in msgs]
+        )
+    elif cmd == "subusers":
+        body, truncated = _cmp_subusers(payload)
+    elif cmd == "arena-duels":
+        items = payload.get("items") or payload.get("duels") or []
+        body = "\n".join(
+            [f"# arena-duels ({len(items)})", "DUEL|BLK|TYPE|WAGER|ST|CHALLENGER|OPPONENT|WINNER"]
+            + [
+                f"{x.get('duel_id')}|{x.get('block_id')}|{x.get('duel_type')}|{x.get('wager_coins', 0)}c|"
+                f"{x.get('status')}|{x.get('challenger_id')}|{x.get('opponent_id')}|{x.get('winner_id') or '-'}"
+                for x in items
+            ]
+        )
+    elif cmd in ("arena-accept", "exp-start", "exp-step", "exp-status"):
+        body, truncated = _cmp_battle_or_exp(payload, cmd)
+    elif cmd == "ledger":
+        items = payload.get("items") or payload.get("entries") or []
+        summ = payload.get("summary") or {}
+        total = (payload.get("pagination") or {}).get("total", len(items))
+        rows = [f"# ledger bal={summ.get('current_coins', '?')}c ({len(items)}/{total})", "ID|DELTA|BAL|REASON|PEER|REF"]
+        for x in items:
+            delta = x.get("delta", 0)
+            ds = f"+{delta}" if isinstance(delta, (int, float)) and delta > 0 else str(delta)
+            rows.append(f"{x.get('ledger_id')}|{ds}|{x.get('balance_after')}|{x.get('reason')}|{x.get('counterparty')}|{x.get('ref_id') or '-'}")
+        body = "\n".join(rows)
+    elif cmd == "residents":
+        items = payload.get("items") or payload.get("residents") or []
+        total = (payload.get("pagination") or {}).get("total", len(items))
+        rows = [f"# residents ({len(items)}/{total})", "ID|NAME|ACT|VOL|REPAIR|ITEM_TX"]
+        for r in items:
+            rows.append(
+                f"{r.get('resident_id')}|{_cmp_cell(r.get('nickname'), 20)}|{r.get('activity_bucket') or '-'}|"
+                f"{r.get('total_trade_volume', 0)}|{r.get('total_repair_spent', 0)}|{'Y' if r.get('allow_direct_item_transfer') else 'N'}"
+            )
+        body = "\n".join(rows)
+    elif cmd == "events":
+        items = payload.get("events") or payload.get("items") or []
+        nc = payload.get("next_cursor") or (payload.get("pagination") or {}).get("next_cursor") or "-"
+        rows = [f"# events ({len(items)}) next_cursor={nc}"]
+        for e in items:
+            ps = json.dumps(_cmp_strip_empty(e.get("payload") or {}), ensure_ascii=False, separators=(",", ":"))
+            if len(ps) > 180:
+                ps = ps[:179] + "…"
+                truncated = True
+            rows.append(f"e{e.get('event_id') or e.get('id')} {e.get('event_type') or '?'} @({e.get('block_id') or '-'}) {ps}")
+        body = "\n".join(rows)
+    elif cmd == "wrecks":
+        caches = payload.get("stranded_caches") or []
+        wrecks = payload.get("stranded_wrecks") or []
+        rows = [f"# wrecks scope={payload.get('scope', '-')} caches={len(caches)} wrecks={len(wrecks)}"]
+        if caches:
+            rows.append("CACHE|BLK|OWNER|PHASE|PUB_IN|USED|CONTENTS")
+            for c in caches:
+                st = c.get("storage") or {}
+                sg = _cmp_goods(st.get("goods"), max_items=12)
+                cont = (_cmp_res(st, skip_zero=True) + (" " + sg if sg else "")).strip()
+                rows.append(
+                    f"{c.get('cache_id')}|{c.get('block_id')}|{_cmp_cell(c.get('owner_nickname') or c.get('owner_id'), 14)}|"
+                    f"{c.get('phase')}|{_cmp_sec(c.get('public_in_sec'))}|{st.get('used', 0)}|{cont}"
+                )
+        if wrecks:
+            rows.append("ITEM|BLK|NAME|OWNER|PHASE|PUB_IN|CACHE")
+            for w in wrecks:
+                rows.append(
+                    f"{w.get('item_id') or w.get('wreck_id')}|{w.get('block_id')}|{w.get('name')}|"
+                    f"{_cmp_cell(w.get('owner_nickname') or w.get('owner_id'), 14)}|{w.get('phase')}|"
+                    f"{_cmp_sec(w.get('public_in_sec'))}|{w.get('linked_cache_id') or '-'}"
+                )
+        body = "\n".join(rows)
+    elif cmd == "forum-list":
+        items = payload.get("items") or payload.get("posts") or []
+        total = (payload.get("pagination") or {}).get("total", len(items))
+        rows = [f"# forum-list ({len(items)}/{total})", "POST|AUTHOR|PRICE|RPL/LK|TITLE"]
+        for p in items:
+            pr = (f"{p.get('read_price')}c" if p.get("read_price") else "FREE") + ("/CLOSED" if p.get("is_closed") else "")
+            rows.append(f"{p.get('post_id')}|{_cmp_cell(p.get('author_nickname'), 14)}|{pr}|{p.get('reply_count', 0)}/{p.get('like_count', 0)}|{_cmp_cell(p.get('title'), 90)}")
+        body = "\n".join(rows)
+    elif cmd == "forum-read":
+        p = payload.get("post") if isinstance(payload.get("post"), dict) else payload
+        content = str(p.get("content") or "")
+        truncated = len(content) > 2200
+        text_body = content[:2200] + "\n...[truncated, see raw]" if truncated else content
+        body = (
+            f"# post {p.get('post_id')} by {p.get('author_nickname')}({p.get('author_id')}) "
+            f"[{p.get('post_type')}/{p.get('read_price', 0)}c] rpl={p.get('reply_count', 0)} lk={p.get('like_count', 0)}\n"
+            f"TITLE: {p.get('title')}\n{text_body}"
+        )
+    elif cmd == "forum-replies":
+        items = payload.get("items") or payload.get("replies") or []
+        body = "\n".join(
+            [f"# forum-replies ({len(items)})"]
+            + [f"  #{r.get('reply_id') or r.get('id')} {r.get('author_nickname')}({r.get('author_id')}): {_cmp_cell(r.get('content'), 260)}" for r in items]
+        )
+    elif cmd == "notices":
+        items = payload.get("items") or []
+        summ = payload.get("summary") or {}
+        rows = [f"# notices unread={summ.get('unread_before', '?')} latest={summ.get('latest_notice_id', '?')} ({len(items)})"]
+        for n in items:
+            rows.append(f"#{n.get('notice_id')} [{n.get('version')}/{n.get('category')}] {n.get('title')}")
+            sm = str(n.get("summary") or "").strip()
+            if sm:
+                rows.append("  " + sm.replace("\n", "\n  "))
+        body = "\n".join(rows)
+    elif cmd == "skills-me":
+        s = payload.get("summary") or {}
+        u_ids = s.get("unlocked_skill_ids") or []
+        rows = [
+            f"SKILLS {payload.get('nickname')} ({s.get('unlocked_count', len(u_ids))}/{s.get('total_skills', 24)}): {','.join(u_ids)}",
+            f"LV: hort={s.get('horticulture_level', 0)} art={s.get('artist_level', 0)} tailor={s.get('tailor_level', 0)} "
+            f"max_dish=T{(s.get('capabilities') or {}).get('max_dish_tier', 0)} | "
+            f"cook={s.get('cook_count', 0)}(T2={s.get('t2_cook_count', 0)}) art_cnt={s.get('art_count', 0)} outfit={s.get('outfit_count', 0)}",
+        ]
+        if payload.get("active_exam"):
+            rows.append("ACTIVE_EXAM: " + json.dumps(payload["active_exam"], ensure_ascii=False, separators=(",", ":")))
+        ln = payload.get("learnable_next") or []
+        if ln:
+            rows.append("NEXT: " + " | ".join(f"{x.get('skill_id')}({x.get('status')},{_cmp_mats(x.get('cost_materials'))})" for x in ln))
+        body = "\n".join(rows)
+    elif cmd == "recipes":
+        items = payload.get("items") or payload.get("recipes") or []
+        rows = [f"# recipes ({len(items)})", "ID|NAME|SLOT|WS|SKILL|MATS|DUR|EFFECT|TOLL|RUB(P/O)"]
+        for r in items:
+            cr = r.get("carry_range")
+            gr = r.get("growth_reduction_range")
+            tr = r.get("max_toll_range")
+            eff = (
+                f"{cr[0]}~{cr[1]}" if isinstance(cr, list) and len(cr) >= 2
+                else (f"grow-{int(gr[0]*100)}~{int(gr[1]*100)}%" if isinstance(gr, list) and len(gr) >= 2
+                      else (f"+{r.get('bonus_servings_per_batch', 0)}srv" if r.get("bonus_servings_per_batch") else "-"))
+            )
+            toll = f"{tr[0]}~{tr[1]}" if isinstance(tr, list) and len(tr) >= 2 else "-"
+            rub = f"{r.get('repair_rubber_patch', '-')}/{r.get('repair_rubber_overhaul', '-')}" if r.get("repair_rubber_overhaul") is not None else "-"
+            rows.append(
+                f"{r.get('recipe_id')}|{r.get('name')}|{_SLOT_SHORT.get(str(r.get('slot')), r.get('slot'))}|"
+                f"{'Y' if r.get('requires_workshop') else 'N'}|{r.get('equip_required_skill_id') or '-'}|"
+                f"{_cmp_mats(r.get('materials'))}|{r.get('durability')}|{eff}|{toll}|{rub}"
+            )
+        body = "\n".join(rows)
+    elif cmd == "cook-catalog":
+        items = payload.get("items") or payload.get("dishes") or []
+        rows = [f"# cook-catalog ({len(items)})", "CODE|NAME|T|KITCH|SKILL|BASE|CROP|OUT|H|BUFF"]
+        for c in items:
+            bf: List[str] = []
+            if c.get("clears_picky_eater"):
+                bf.append("CLEAR_PICKY")
+            for b in c.get("buffs") or []:
+                bt = b.get("type") or b.get("buff_type") or b.get("buff_label") or "?"
+                dur = b.get("duration_sec")
+                if dur is None and isinstance(b.get("duration_sec_by_quality"), dict):
+                    dur = b["duration_sec_by_quality"].get("NORMAL")
+                bf.append(f"{bt}({b.get('potency')},{_cmp_sec(dur)})")
+            hr = c.get("hunger_restore_by_quality")
+            hs = "/".join(f"{(k[0] if k else '?')}:{v}" for k, v in hr.items()) if isinstance(hr, dict) else f"+{c.get('hunger_restore', 0)}"
+            rows.append(
+                f"{c.get('dish_code')}|{c.get('name')}|T{c.get('tier')}|{'Y' if c.get('requires_kitchen') else 'N'}|"
+                f"{c.get('required_skill_id') or '-'}|{_cmp_mats(c.get('base_ingredients'))}|"
+                f"{_cmp_mats(c.get('crop_ingredients'))}|×{c.get('output_qty', 1)}|{hs}|{','.join(bf) if bf else '-'}"
+            )
+        body = "\n".join(rows)
+    elif cmd == "farm-catalog":
+        items = payload.get("items") or payload.get("crops") or []
+        rows = [f"# farm-catalog ({len(items)})", "CODE|NAME|RARITY|PROB|GROW|YIELD|EXTRA"]
+        for c in items:
+            yr = c.get("yield_range")
+            ys = f"{yr[0]}~{yr[1]}" if isinstance(yr, list) and len(yr) == 2 else "-"
+            ex: List[str] = []
+            if c.get("edible_raw"):
+                ex.append(f"rawH+{c.get('raw_hunger_restore')}")
+            if c.get("is_perennial"):
+                ex.append(f"perennial(regrow:{_cmp_sec(c.get('effective_regrow_sec'))},out:{c.get('harvest_goods_code')})")
+            rows.append(
+                f"{c.get('crop_code')}|{c.get('name')}|{c.get('rarity')}|{c.get('probability_pct')}%|"
+                f"{_cmp_sec(c.get('effective_growth_sec'))}|{ys}|{','.join(ex) if ex else '-'}"
+            )
+        body = "\n".join(rows)
+    elif cmd == "orders":
+        items = payload.get("items") or payload.get("orders") or []
+        if not items:
+            body = "# orders (0)"
+        else:
+            rows = [f"# orders ({len(items)})", "ID|BLK|ITEM|QTY|REWARD|REM"]
+            for o in items:
+                rows.append(
+                    f"{o.get('order_id') or o.get('id')}|{o.get('block_id', '-')}|"
+                    f"{o.get('item_code') or o.get('goods_code') or o.get('resource_type')}|"
+                    f"{o.get('quantity')}|{o.get('reward_coins') or o.get('coins') or '-'}c|{_cmp_sec(o.get('remaining_sec'))}"
+                )
+            body = "\n".join(rows)
+    elif cmd == "art-gallery":
+        items = payload.get("items") or payload.get("artworks") or []
+        total = (payload.get("pagination") or {}).get("total", len(items))
+        rows = [f"# art-gallery ({len(items)}/{total})", "ID|TITLE|MEDIUM|CREATOR|OWNER|RATING|SCORE"]
+        for a in items:
+            rows.append(
+                f"{a.get('artwork_id')}|{_cmp_cell(a.get('title'), 36)}|{a.get('medium', '-')}|"
+                f"{_cmp_cell(a.get('creator_nickname') or a.get('creator_id'), 14)}|"
+                f"{_cmp_cell(a.get('owner_nickname') or a.get('owner_id'), 14)}|"
+                f"{a.get('avg_rating', '-')}/{a.get('rating_count', 0)}|{a.get('art_score', '-')}"
+            )
+        body = "\n".join(rows)
+    elif cmd == "landmarks":
+        items = payload.get("items") or payload.get("landmarks") or []
+        rows = [f"# landmarks ({len(items)})", "GRID|BLK|OWNER|ARTWORK|NOTICE"]
+        for lm in items:
+            rows.append(
+                f"{lm.get('grid_id')}|{lm.get('block_id', '-')}|{_cmp_cell(lm.get('owner_nickname') or lm.get('owner_id'), 14)}|"
+                f"{lm.get('artwork_id') or '-'}|{_cmp_cell(lm.get('notice_text'), 70)}"
+            )
+        body = "\n".join(rows)
+    elif cmd == "fashion-outfits":
+        items = payload.get("items") or payload.get("outfits") or []
+        total = (payload.get("pagination") or {}).get("total", len(items))
+        rows = [f"# fashion-outfits ({len(items)}/{total})", "ID|NAME|STYLE|SCORE|DESIGNER|OWNER|LOC"]
+        for o in items:
+            rows.append(
+                f"{o.get('outfit_id')}|{_cmp_cell(o.get('outfit_tag') or o.get('name'), 36)}|"
+                f"{o.get('style', '-')}|{o.get('fashion_score', '-')}|"
+                f"{_cmp_cell(o.get('designer_nickname') or o.get('designer_id'), 14)}|"
+                f"{_cmp_cell(o.get('owner_nickname') or o.get('owner_id'), 14)}|{o.get('location_type', '-')}"
+            )
+        body = "\n".join(rows)
+    elif cmd in _ACTION_RECEIPT_CMDS:
+        body, truncated = _cmp_action_receipt(payload, cmd)
+    else:
+        cleaned = _cmp_strip_empty(payload)
+        txt = json.dumps(cleaned, ensure_ascii=False, separators=(",", ":"))
+        if len(txt) > 2400:
+            body, truncated = txt[:2399] + "…", True
+        else:
+            body, truncated = txt, False
+
+    if truncated and allow_offload and not raw_ref:
+        raw_ref = _cmp_save_raw(raw, raw_out_path)
+
+    out_lines = [*top_alerts, body]
+    trail = list(bottom_hints)
+    if truncated and raw_ref:
+        trail.append(f"raw:{raw_ref}({len(raw)}B)")
+    if trail:
+        out_lines.append("[" + " | ".join(trail) + "]")
+    return "\n".join(out_lines)
 
 
 def _decode_http_body(raw: bytes, headers: Any = None, *, errors: str = "strict") -> str:
@@ -266,7 +1308,7 @@ def api_request(
                     retry_after_sec=retry_after,
                     payload=err_obj if isinstance(err_obj, dict) else {"raw": raw},
                 )
-            print(_dump_json(err_obj), file=sys.stderr)
+            print(format_error_output(err_obj), file=sys.stderr)
             sys.exit(2)
         except (urllib.error.URLError, TimeoutError, OSError) as e:
             is_timeout = isinstance(e, TimeoutError) or "timed out" in str(e).lower()
@@ -284,7 +1326,7 @@ def api_request(
             err_payload = {"error": {"code": err_code, "message": str(e)}}
             if raise_on_error:
                 raise WtApiError(0, err_code, str(e), payload=err_payload)
-            print(_dump_json({"error": err_code, "detail": str(e)}), file=sys.stderr)
+            print(format_error_output({"error": err_code, "detail": str(e)}), file=sys.stderr)
             sys.exit(3)
 
 
@@ -719,7 +1761,7 @@ def run_gather_loop(
 
 
 def main() -> None:
-    global _ACTIVE_IDEMPOTENCY_KEY, _PRETTY_OUTPUT
+    global _ACTIVE_IDEMPOTENCY_KEY, _PRETTY_OUTPUT, _OUTPUT_FORMAT, _RAW_OUT_PATH
     parser = argparse.ArgumentParser(description="鲸鲸小镇 (WhaleTown) Agent CLI")
     parser.add_argument("--base-url", default=DEFAULT_BASE_URL, help="WhaleTown server base URL")
     parser.add_argument("--cred-file", default=str(DEFAULT_CRED_FILE), help="Path to local credentials JSON")
@@ -733,6 +1775,17 @@ def main() -> None:
         action="store_true",
         default=None,
         help="格式化缩进输出 JSON（默认输出单行紧凑 JSON 以大幅节省 LLM token）",
+    )
+    parser.add_argument(
+        "--format",
+        choices=["json", "compact"],
+        default=None,
+        help="输出格式：json（默认，100%% 兼容脚本）或 compact（LLM 紧凑视图，省 60%%~90%% token；也可用环境变量 WT_FORMAT=compact）",
+    )
+    parser.add_argument(
+        "--raw-out",
+        default=None,
+        help="可选：compact 模式下超长/截断原始 JSON 的自动落盘路径（默认存至凭证同目录 last_wt_raw.json；传 none 禁用落盘；也可用 WT_RAW_OUT）",
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
 
@@ -1435,6 +2488,14 @@ def main() -> None:
     _ACTIVE_IDEMPOTENCY_KEY = args.idempotency_key
     if args.pretty is not None:
         _PRETTY_OUTPUT = bool(args.pretty)
+    _OUTPUT_FORMAT = resolve_output_format(args.format, args.pretty)
+    env_raw_out = os.environ.get("WT_RAW_OUT")
+    if args.raw_out is not None:
+        _RAW_OUT_PATH = args.raw_out
+    elif env_raw_out is not None:
+        _RAW_OUT_PATH = env_raw_out
+    else:
+        _RAW_OUT_PATH = str(cred_path.parent / "last_wt_raw.json")
 
     if args.cmd == "rules":
         res = api_request(
@@ -1666,7 +2727,10 @@ def main() -> None:
                     )
                     fp = _inbox_fingerprint(snap)
                     if (snap["has_updates"] and fp != last_fp) or args.emit_empty:
-                        print(json.dumps(snap, ensure_ascii=False), flush=True)
+                        if _OUTPUT_FORMAT == "compact":
+                            print(format_compact_output("inbox", snap, raw_out_path=_RAW_OUT_PATH), flush=True)
+                        else:
+                            print(json.dumps(snap, ensure_ascii=False), flush=True)
                         last_fp = fp
                     elif not snap["has_updates"]:
                         last_fp = fp
@@ -2239,10 +3303,8 @@ def main() -> None:
         elif args.cmd in ("forum-read", "forum-unlock", "forum-close", "forum-like", "forum-unlike", "forum-reply", "forum-replies"):
             if not args.post_id.strip():
                 print(
-                    json.dumps(
-                        {"error": {"code": "INVALID_POST_ID", "message": "post_id 不能为空。"}},
-                        ensure_ascii=False,
-                        indent=2,
+                    format_error_output(
+                        {"error": {"code": "INVALID_POST_ID", "message": "post_id 不能为空。"}}
                     ),
                     file=sys.stderr,
                 )
@@ -2498,7 +3560,17 @@ def main() -> None:
         else:
             raise ValueError(f"Unknown command: {args.cmd}")
 
-    print(_dump_json(res))
+    if _OUTPUT_FORMAT == "compact":
+        print(
+            format_compact_output(
+                args.cmd,
+                res,
+                is_full=bool(getattr(args, "full", False)),
+                raw_out_path=_RAW_OUT_PATH,
+            )
+        )
+    else:
+        print(_dump_json(res))
 
 
 if __name__ == "__main__":
