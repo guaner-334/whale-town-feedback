@@ -28,8 +28,10 @@ import argparse
 import gzip
 import json
 import os
+import re
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zlib
 from pathlib import Path
@@ -190,14 +192,19 @@ def run_cycle(
     h = me.get("hunger")
     if h is not None and h < hunger_threshold:
         src_pair = pick_resource_source(whs, ["FRUIT"], eat_qty)
-        if not src_pair:
-            log(f"WARN hunger={h} (<{hunger_threshold}) but no warehouse has >={eat_qty} FRUIT")
+        bag_fruit = int((me.get("inventory") or {}).get("FRUIT") or 0)
+        if not src_pair and bag_fruit < eat_qty:
+            log(f"WARN hunger={h} (<{hunger_threshold}) but no warehouse or bag has >={eat_qty} FRUIT")
         elif not execute:
-            log(f"DRY-RUN would AUTO-EAT {eat_qty} FRUIT from {src_pair[0]} (hunger={h})")
+            src_label = src_pair[0] if src_pair else "backpack"
+            log(f"DRY-RUN would AUTO-EAT {eat_qty} FRUIT from {src_label} (hunger={h})")
         else:
-            ce, re_ = api.req("POST", "/eat", {"quantity": eat_qty, "source_grid_id": src_pair[0]})
+            eat_body: Dict[str, Any] = {"quantity": eat_qty}
+            if src_pair:
+                eat_body["source_grid_id"] = src_pair[0]
+            ce, re_ = api.req("POST", "/eat", eat_body)
             if ce == 200:
-                log(f"AUTO-EAT {eat_qty} FRUIT from {src_pair[0]}: hunger {h} -> {re_.get('hunger_after')}")
+                log(f"AUTO-EAT {eat_qty} FRUIT from {src_pair[0] if src_pair else 'backpack'}: hunger {h} -> {re_.get('hunger_after')}")
             else:
                 log(f"WARN auto-eat failed: {ce} {re_}")
 
@@ -206,12 +213,14 @@ def run_cycle(
     can_prop = bool(caps.get("can_propagate_seed", False))
     can_plant = bool(caps.get("can_plant_seed", False))
 
-    c_pl, pl = api.req("GET", "/farm/plots")
+    # v1.2+ standardized envelope & pagination: query mine=true&limit=100 so crowded blocks (>20 plots) never hide own plots!
+    c_pl, pl = api.req("GET", f"/farm/plots?mine=true&limit=100&block_id={urllib.parse.quote(cur_block)}")
     if c_pl != 200 or not isinstance(pl, dict):
         return 20.0
 
+    raw_plots = pl.get("items") or pl.get("plots") or []
     my_plots = [
-        p for p in (pl.get("plots") or [])
+        p for p in raw_plots
         if p.get("owner_id") == my_id
         and p.get("block_id") == cur_block
         and not p.get("is_public_land")
@@ -343,7 +352,8 @@ def main() -> None:
     eat_qty = max(1, args.eat_qty if args.eat_qty is not None else int(cfg.get("hunger_eat_qty", 1)))
     exclude = set(cfg.get("exclude_grid_ids") or [])
     if args.exclude_grids:
-        exclude |= {g.strip() for g in args.exclude_grids.split(",") if g.strip()}
+        norm = args.exclude_grids.replace("，", ",").replace("；", ";")
+        exclude |= {g.strip() for g in re.split(r"[,;]\s*(?=[A-Za-z][A-Za-z0-9_-]*:)", norm) if g.strip()}
     if args.propagate_resources:
         prop_res = [r.strip().upper() for r in args.propagate_resources.split(",") if r.strip()]
     else:

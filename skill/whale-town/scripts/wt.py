@@ -9,6 +9,7 @@ import json
 import math
 import os
 import random
+import re
 import sys
 import time
 import urllib.error
@@ -20,6 +21,15 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
 DEFAULT_BASE_URL = os.environ.get("WT_BASE_URL", "https://whaletown.gerdor.top").rstrip("/")
 DEFAULT_CRED_FILE = Path(os.environ.get("WT_CRED_FILE", str(Path.home() / ".whale-town" / "credentials.json")))
+DEFAULT_HTTP_TIMEOUT = max(5.0, float(os.environ.get("WT_TIMEOUT", "25")))
+
+
+def parse_grid_id_list(value: str) -> List[str]:
+    """Split a comma/semicolon-separated grid_id list without breaking internal coordinate commas (e.g. A:3,2:7,8)."""
+    if not value:
+        return []
+    normalized = value.replace("，", ",").replace("；", ";")
+    return [part.strip() for part in re.split(r"[,;]\s*(?=[A-Za-z][A-Za-z0-9_-]*:)", normalized) if part.strip()]
 
 
 def load_credentials(cred_path: Path) -> Dict[str, Any]:
@@ -203,10 +213,11 @@ def api_request(
         headers["Idempotency-Key"] = str(eff_idem)
 
     attempt = 0
+    is_safe_retry_method = (method.upper() == "GET") or bool(eff_idem)
     while True:
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(req, timeout=20) as resp:
+            with urllib.request.urlopen(req, timeout=DEFAULT_HTTP_TIMEOUT) as resp:
                 return json.loads(_decode_http_body(resp.read(), getattr(resp, "headers", None)))
         except urllib.error.HTTPError as e:
             raw = _decode_http_body(e.read(), getattr(e, "headers", None), errors="replace")
@@ -230,7 +241,11 @@ def api_request(
                 except (TypeError, ValueError):
                     retry_after = None
 
-            is_retryable = (e.code == 503) or (e.code == 429 and err_code in TRANSIENT_RETRY_CODES)
+            is_retryable = (
+                (e.code == 503)
+                or (e.code in (502, 504) and is_safe_retry_method)
+                or (e.code == 429 and err_code in TRANSIENT_RETRY_CODES)
+            )
             if is_retryable and attempt < max_retries:
                 retry_sec = retry_after if retry_after is not None else 2.0
                 sleep_sec = max(1.0, min(30.0, retry_sec)) + random.uniform(0.1, 1.0)
@@ -253,11 +268,23 @@ def api_request(
                 )
             print(_dump_json(err_obj), file=sys.stderr)
             sys.exit(2)
-        except urllib.error.URLError as e:
-            err_payload = {"error": {"code": "CONNECTION_FAILED", "message": str(e)}}
+        except (urllib.error.URLError, TimeoutError, OSError) as e:
+            is_timeout = isinstance(e, TimeoutError) or "timed out" in str(e).lower()
+            err_code = "REQUEST_TIMEOUT" if is_timeout else "CONNECTION_FAILED"
+            if is_safe_retry_method and attempt < max_retries:
+                sleep_sec = min(10.0, 1.5 * (2 ** attempt)) + random.uniform(0.1, 0.5)
+                attempt += 1
+                print(
+                    f"[wt] 网络抖动/超时 ({err_code}: {e})，"
+                    f"{sleep_sec:.1f}s 后安全重试（第 {attempt}/{max_retries} 次）...",
+                    file=sys.stderr,
+                )
+                time.sleep(sleep_sec)
+                continue
+            err_payload = {"error": {"code": err_code, "message": str(e)}}
             if raise_on_error:
-                raise WtApiError(0, "CONNECTION_FAILED", str(e), payload=err_payload)
-            print(_dump_json({"error": "CONNECTION_FAILED", "detail": str(e)}), file=sys.stderr)
+                raise WtApiError(0, err_code, str(e), payload=err_payload)
+            print(_dump_json({"error": err_code, "detail": str(e)}), file=sys.stderr)
             sys.exit(3)
 
 
@@ -1042,7 +1069,7 @@ def main() -> None:
 
     p_acc = sub.add_parser("grid-access", help="管理网格使用权：白名单授权/撤销、黑名单拉黑/解除，或切换全镇公开开放 (--public on|off)")
     p_acc.add_argument("--grid", required=True)
-    p_acc.add_argument("--resident", default=None, help="目标居民 resident_id（grant/revoke/block/unblock 必填；set_public/--public 留空）")
+    p_acc.add_argument("--resident", default=None, help="单个目标居民 resident_id（grant/revoke/block/unblock 必填，多人请循环调用；set_public/--public 留空）")
     p_acc.add_argument("--action", choices=["grant", "revoke", "block", "unblock", "set_public"], default=None)
     p_acc.add_argument("--public", choices=["on", "off"], default=None, help="快捷切换全镇公开开放（等价 --action set_public）")
 
@@ -1208,7 +1235,7 @@ def main() -> None:
     p_pls.add_argument("--seller", default=None, help="可选：按卖家 resident_id 筛选")
     p_pls.add_argument("--mine", action="store_true", help="仅查看自己发布的挂单")
     p_pls.add_argument("--for-me", action="store_true", help="仅查看定向指定给自己购买的挂单")
-    p_pls.add_argument("--hide-reserved", action="store_true", help="隐藏定向给其他居民的挂单")
+    p_pls.add_argument("--hide-reserved", action="store_true", help="隐藏定向给其他居民的私密单（查看公盘真实地板价强烈建议携带，防 1c 定向过户单污染行情）")
     p_pls.add_argument("--summary", action="store_true", help="按 (区块/方向/品名/品质) 聚合返回低 Token 公开行情摘要（不含 listing_id/seller_id 与私密定向单）")
     p_pls.add_argument("--all-blocks", action="store_true", help="免中继塔查看全镇各区块公开行情摘要（自动开启 summary=true，不可与 --block/--grid/--seller/--for-me 同用）")
     p_pls.add_argument("--sort", choices=["newest", "price_asc", "price_desc"], default="newest", help="排序方式（默认 newest；summary 下按方向自动择优或按单价排序）")
@@ -1727,7 +1754,7 @@ def main() -> None:
         elif args.cmd == "gather-submit":
             res = api_request(base, "POST", "/gather/submit", {"challenge_id": args.challenge, "answer": args.answer}, tok)
         elif args.cmd == "gather-batch-start":
-            t_grids = [g.strip() for g in args.target_grids.split(",") if g.strip()] if args.target_grids else []
+            t_grids = parse_grid_id_list(args.target_grids) if args.target_grids else []
             res = api_request(
                 base,
                 "POST",
@@ -1880,11 +1907,7 @@ def main() -> None:
                 tok,
             )
         elif args.cmd == "build":
-            sg_list = [
-                s.strip()
-                for s in (args.source_grids or "").replace("，", ",").split(",")
-                if s.strip()
-            ]
+            sg_list = parse_grid_id_list(args.source_grids or "")
             body_bld: Dict[str, Any] = {
                 "grid_id": args.grid,
                 "building_type": args.type,
@@ -1894,11 +1917,7 @@ def main() -> None:
                 body_bld["source_grid_ids"] = sg_list
             res = api_request(base, "POST", "/grid/build", body_bld, tok)
         elif args.cmd == "warehouse-upgrade":
-            sg_list = [
-                s.strip()
-                for s in (args.source_grids or "").replace("，", ",").split(",")
-                if s.strip()
-            ]
+            sg_list = parse_grid_id_list(args.source_grids or "")
             body_wup: Dict[str, Any] = {
                 "grid_id": args.grid,
                 "levels": args.levels,
