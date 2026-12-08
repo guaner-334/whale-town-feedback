@@ -59,6 +59,7 @@ def _inbox_fingerprint(payload: Dict[str, Any]) -> str:
             for item in (payload.get("pending_replies") or [])
         ],
         "reserved_trade_listings": [item.get("id") for item in (payload.get("reserved_trade_listings") or [])],
+        "unclaimed_trade_listings": [item.get("id") for item in (payload.get("unclaimed_trade_listings") or [])],
         "pending_merchant_deliveries": [item.get("id") for item in (payload.get("pending_merchant_deliveries") or [])],
         "new_transfers": [item.get("id") for item in (payload.get("new_transfers") or [])],
         "new_forum_replies": [item.get("id") for item in (payload.get("new_forum_replies") or [])],
@@ -107,6 +108,7 @@ def fetch_inbox_snapshot(
         or (data.get("unread_dms") or [])
         or (data.get("pending_replies") or [])
         or (data.get("reserved_trade_listings") or [])
+        or (data.get("unclaimed_trade_listings") or [])
         or (data.get("pending_merchant_deliveries") or [])
         or (data.get("new_transfers") or [])
         or (data.get("new_forum_replies") or [])
@@ -162,6 +164,7 @@ def get_token(cred_path: Path, *, raise_on_missing: bool = False) -> str:
 TRANSIENT_RETRY_CODES = {"ONBOARDING_RATE_LIMITED", "ONBOARDING_BUSY", "SERVER_BUSY"}
 _ACTIVE_IDEMPOTENCY_KEY: Optional[str] = None
 _PRETTY_OUTPUT: bool = os.environ.get("WT_PRETTY", "").strip().lower() in ("1", "true", "yes", "on")
+_COMPACT_QUERY: bool = False
 _OUTPUT_FORMAT: str = "json"
 _RAW_OUT_PATH: Optional[str] = None
 
@@ -211,10 +214,12 @@ _QUAL_SUFFIX = {
 }
 _ACTION_RECEIPT_CMDS = {
     "move", "eat", "transfer", "deposit", "withdraw", "post-list", "post-fill", "post-cancel",
+    "post-config", "post-evict", "post-claim",
     "craft", "dismantle", "discard", "equip", "unequip", "repair-item", "gather", "gather-loop",
-    "gather-submit", "gather-batch-submit", "cook", "farm-discover", "farm-propagate", "farm-plant",
+    "gather-submit", "gather-batch-submit", "cook", "campfire", "farm-discover", "farm-propagate", "farm-plant",
     "farm-harvest", "farm-chop", "farm-uproot", "build", "warehouse-upgrade", "pay-tax", "grid-access",
     "reclaim-grid", "buy-grid", "reclaim-cancel", "merchant-bid", "merchant-fulfill", "merchant-exam-verify",
+    "civic-submit",
     "dm", "broadcast", "repair", "exchange-travel-credit", "wreck-withdraw", "init-warehouse",
     "settings", "inbox-dismiss", "forum-post", "forum-reply", "forum-like", "forum-unlike", "forum-close",
     "forum-unlock", "art-create", "art-rate", "landmark-configure", "fashion-design", "exp-craft",
@@ -462,6 +467,14 @@ def _cmp_me(d: Dict[str, Any], is_full: bool) -> Tuple[str, bool]:
         )
 
     meta: List[str] = []
+    cbi = d.get("current_block_info")
+    if isinstance(cbi, dict):
+        blk_bits = [f"online={cbi.get('online_residents', '?')}"]
+        if cbi.get("yield_multiplier") is not None:
+            blk_bits.append(f"x{cbi['yield_multiplier']}")
+        if cbi.get("extra_cooldown_sec"):
+            blk_bits.append(f"+{cbi['extra_cooldown_sec']}s")
+        meta.append("blk:" + ",".join(blk_bits))
     gp = d.get("gather_permit") or {}
     if gp.get("active"):
         meta.append(f"permit:{_cmp_sec(gp.get('remaining_sec'))}")
@@ -484,6 +497,10 @@ def _cmp_me(d: Dict[str, Any], is_full: bool) -> Tuple[str, bool]:
         meta.append("mrc_exam:" + (f"OK({_cmp_sec(ms.get('exam_remaining_sec'))})" if ms.get("exam_valid") else "EXP"))
     if meta:
         lines.append("META: " + " | ".join(meta))
+
+    ah = d.get("action_hints") or []
+    if isinstance(ah, list) and ah:
+        lines.append("HINTS: " + " ; ".join(_cmp_cell(x, 140) for x in ah[:3]))
 
     sc = d.get("stranded_caches") or []
     swr = d.get("stranded_wrecks") or []
@@ -541,7 +558,19 @@ def _cmp_block(d: Dict[str, Any], is_full: bool) -> Tuple[str, bool]:
     if blds:
         lines.append("GRID|TYPE|OWNER|PUB|CAP")
         for b in blds[:35]:
-            cap = str(b["capacity"]) if b.get("capacity") else "-"
+            if b.get("building_type") == "TRADE_POST" and any(
+                b.get(k) is not None for k in ("fee_bps", "active_buy_listings", "active_sell_listings", "listing_ttl_sec")
+            ):
+                tp_bits: List[str] = []
+                if b.get("active_buy_listings") is not None or b.get("active_sell_listings") is not None:
+                    tp_bits.append(f"b={b.get('active_buy_listings', 0)}/s={b.get('active_sell_listings', 0)}")
+                if b.get("fee_bps") is not None:
+                    tp_bits.append(f"fee={b.get('fee_bps')}bps")
+                if b.get("listing_ttl_sec") is not None:
+                    tp_bits.append(f"ttl={_cmp_sec(b.get('listing_ttl_sec'))}")
+                cap = ",".join(tp_bits) if tp_bits else "-"
+            else:
+                cap = str(b["capacity"]) if b.get("capacity") else "-"
             lines.append(f"{b.get('grid_id')}|{b.get('building_type')}|{b.get('owner_id')}|{'Y' if b.get('public_access') else 'N'}|{cap}")
         if len(blds) > 35:
             lines.append(f"...+{len(blds) - 35} buildings")
@@ -592,9 +621,19 @@ def _cmp_post_listings(d: Dict[str, Any]) -> Tuple[str, bool]:
             )
         return "\n".join(lines), False
 
+    has_gov = any(
+        isinstance(it, dict)
+        and (
+            it.get("fee_bps") is not None
+            or it.get("grid_fee_bps") is not None
+            or it.get("expires_in_sec") is not None
+        )
+        for it in items
+    )
+    header_cols = "ID|GRID|SIDE|ITEM|QTY|PRICE|UNIT|SELLER|RSV|FEE|EXP" if has_gov else "ID|GRID|SIDE|ITEM|QTY|PRICE|UNIT|SELLER|RSV"
     lines = [
         f"# post-listings @({summ.get('block_id') or '-'}) {summ.get('status_filter') or 'OPEN'} ({len(items)}/{total})",
-        "ID|GRID|SIDE|ITEM|QTY|PRICE|UNIT|SELLER|RSV",
+        header_cols,
     ]
     for it in items:
         side = _SIDE_SHORT.get(str(it.get("side") or ""), str(it.get("side") or ""))
@@ -608,10 +647,16 @@ def _cmp_post_listings(d: Dict[str, Any]) -> Tuple[str, bool]:
         qty = it.get("quantity") if it.get("quantity") is not None else asset.get("quantity", 1)
         rsv = it.get("reserved_for_resident_id") or "-"
         seller = _cmp_cell(it.get("seller_nickname") or it.get("seller_id"), 18)
-        lines.append(
+        row = (
             f"{it.get('listing_id')}|{it.get('grid_id')}|{side}|{code}{qual}|{qty}|"
             f"{it.get('price_coins')}|{it.get('unit_price')}|{seller}|{rsv}"
         )
+        if has_gov:
+            fb = it.get("fee_bps") if it.get("fee_bps") is not None else it.get("grid_fee_bps")
+            fb_s = f"{fb}bps" if fb is not None else "-"
+            exp_s = _cmp_sec(it.get("expires_in_sec"))
+            row += f"|{fb_s}|{exp_s}"
+        lines.append(row)
     return "\n".join(lines), False
 
 
@@ -635,6 +680,23 @@ def _cmp_merchants(d: Dict[str, Any]) -> Tuple[str, bool]:
         lines.append(
             f"{m.get('merchant_order_id')}|{m.get('block_id')}|{m.get('distance', '-')}|{code}|"
             f"{m.get('quantity')}|{st}|{m.get('round_no', '-')}|{_cmp_sec(rem_v)}|{stk}|{info}"
+        )
+    return "\n".join(lines), False
+
+
+def _cmp_civic_orders(d: Dict[str, Any]) -> Tuple[str, bool]:
+    items = d.get("items") or []
+    summ = d.get("summary") or {}
+    elig = "Y" if summ.get("eligible") else "N"
+    lines = [
+        f"# civic-orders @({summ.get('current_block', '?')}) elig={elig} "
+        f"used={summ.get('used_last_24h', 0)}/{summ.get('daily_limit', 3)} rem={summ.get('remaining_today', 0)} ({len(items)})",
+        "CODE|TITLE|MATS|REWARD|UNIT|NOW",
+    ]
+    for o in items:
+        lines.append(
+            f"{o.get('order_code')}|{_cmp_cell(o.get('title'), 24)}|{_cmp_mats(o.get('materials'))}|"
+            f"{o.get('reward_coins')}c|{o.get('unit_price')}|{'Y' if o.get('can_submit_now') else 'N'}"
         )
     return "\n".join(lines), False
 
@@ -718,10 +780,12 @@ def _cmp_plots(d: Dict[str, Any], cmd: str) -> Tuple[str, bool]:
 
 def _cmp_inbox(d: Dict[str, Any]) -> Tuple[str, bool]:
     cnt = d.get("counts") or {}
+    unclaimed = d.get("unclaimed_trade_listings") or []
+    unclaimed_part = f" unclaimed={cnt.get('unclaimed_trade_listings', len(unclaimed))}" if (unclaimed or cnt.get("unclaimed_trade_listings")) else ""
     lines = [
         f"# inbox peek={d.get('peek')} dms={cnt.get('unread_dms', len(d.get('unread_dms') or []))} "
         f"pending={cnt.get('pending_replies', len(d.get('pending_replies') or []))} "
-        f"rsv={cnt.get('reserved_trade_listings', len(d.get('reserved_trade_listings') or []))} "
+        f"rsv={cnt.get('reserved_trade_listings', len(d.get('reserved_trade_listings') or []))}{unclaimed_part} "
         f"mrc={cnt.get('pending_merchant_deliveries', len(d.get('pending_merchant_deliveries') or []))} "
         f"tx={cnt.get('new_transfers', len(d.get('new_transfers') or []))} "
         f"forum={cnt.get('new_forum_replies', len(d.get('new_forum_replies') or []))}"
@@ -732,6 +796,19 @@ def _cmp_inbox(d: Dict[str, Any]) -> Tuple[str, bool]:
         lines.append("[P0 MERCHANT_DELIVERIES]")
         for m in mrcs:
             lines.append("  " + json.dumps(_cmp_strip_empty(m), ensure_ascii=False, separators=(",", ":")))
+    if unclaimed:
+        lines.append("[UNCLAIMED_TRADE]")
+        for u in unclaimed:
+            lid = u.get("listing_id") or u.get("id")
+            item = (
+                u.get("goods_code") or u.get("resource_type") or u.get("item_id")
+                or u.get("seed_species_id") or "?"
+            )
+            lines.append(
+                f"  {lid} {u.get('status')} @({u.get('block_id')}) {u.get('grid_id')} "
+                f"{item}{_cmp_q_sfx(u.get('goods_quality'))}×{u.get('quantity', 1)} "
+                f"exp:{_cmp_sec(u.get('claim_expires_in_sec'))}"
+            )
     txs = d.get("new_transfers") or []
     if txs:
         lines.append("[TRANSFERS]")
@@ -809,11 +886,11 @@ def _cmp_subusers(d: Dict[str, Any]) -> Tuple[str, bool]:
 
 def _cmp_summarize_battle(b: Dict[str, Any]) -> List[str]:
     out: List[str] = []
-    winner = b.get("winner") or b.get("winner_id") or b.get("winner_side") or b.get("outcome") or "?"
+    winner = b.get("winner") or b.get("winner_id") or b.get("winner_side") or b.get("outcome") or b.get("result") or "?"
     turns = b.get("rounds") or b.get("ticks") or b.get("total_ticks") or b.get("total_rounds")
     if isinstance(turns, list):
         turns = len(turns)
-    log_arr = b.get("battle_log") or b.get("combat_log") or b.get("log") or b.get("ticks_log")
+    log_arr = b.get("battle_log") or b.get("combat_log") or b.get("tick_log") or b.get("log") or b.get("ticks_log")
     if turns is None and isinstance(log_arr, list):
         turns = len(log_arr)
     out.append(f"BATTLE: winner={winner} turns={turns or '?'}")
@@ -824,7 +901,7 @@ def _cmp_summarize_battle(b: Dict[str, Any]) -> List[str]:
             for u in val:
                 if isinstance(u, dict):
                     nm = u.get("name") or u.get("subuser_id") or "?"
-                    hp = u.get("hp", u.get("remaining_hp", "?"))
+                    hp = u.get("hp", u.get("remaining_hp", u.get("final_hp", "?")))
                     mhp = u.get("max_hp", "?")
                     dmg = u.get("damage_dealt", u.get("total_damage"))
                     dmg_s = f",dmg={dmg}" if dmg is not None else ""
@@ -849,9 +926,12 @@ def _cmp_battle_or_exp(d: Dict[str, Any], cmd: str) -> Tuple[str, bool]:
     for bk in ("battle", "combat", "result"):
         if isinstance(d.get(bk), dict):
             lines.extend(_cmp_summarize_battle(d[bk]))
-            if any(isinstance(d[bk].get(lk), list) and len(d[bk][lk]) > 3 for lk in ("battle_log", "combat_log", "log", "ticks", "rounds")):
+            if any(
+                isinstance(d[bk].get(lk), list) and len(d[bk][lk]) > 3
+                for lk in ("battle_log", "combat_log", "tick_log", "log", "ticks", "rounds")
+            ):
                 truncated = True
-    if any(k in d for k in ("battle_log", "combat_log", "ticks", "rounds")):
+    if any(k in d for k in ("battle_log", "combat_log", "tick_log", "ticks", "rounds")):
         lines.extend(_cmp_summarize_battle(d))
         truncated = True
     for k in ("squad", "bench", "enemies", "wild_encounter", "encounter", "choices", "available_actions", "rewards", "loot", "temp_bag", "next_node", "event"):
@@ -868,17 +948,30 @@ def _cmp_battle_or_exp(d: Dict[str, Any], cmd: str) -> Tuple[str, bool]:
 def _cmp_action_receipt(d: Dict[str, Any], cmd: str) -> Tuple[str, bool]:
     key_order = (
         "status", "event_id", "transfer_id", "listing_id", "item_id", "plot_id", "bid_id", "merchant_order_id",
-        "order_id", "dm_id", "post_id", "reply_id", "duel_id", "run_id", "cache_id", "grid_id", "site_id",
-        "species_id", "seed_species_id", "artwork_id", "outfit_id", "subuser_id",
+        "fulfillment_id", "order_code", "order_id", "dm_id", "post_id", "reply_id", "duel_id", "run_id",
+        "cache_id", "grid_id", "site_id", "species_id", "seed_species_id", "artwork_id", "outfit_id", "subuser_id",
         "block_id", "current_block", "target_block", "moved_to", "toll", "toll_paid", "paid_from_travel_credit",
-        "paid_from_coins", "travel_credit", "coins", "balance_after", "delta", "price_coins", "unit_price",
-        "bid_price", "subsidy_coins", "hunger", "hunger_after", "eaten", "gained", "total_gained", "runs",
-        "stop_reason", "output_qty", "dish_code", "crop_code", "quality_tier", "quantity", "used_weight",
-        "max_weight", "durability", "max_durability", "repair_count", "level", "star_level", "art_score",
-        "fashion_score", "style", "can_offline", "remaining_quota", "trade_unlocked", "ready_at",
-        "remaining_sec", "effective_cooldown_sec",
+        "paid_from_coins", "travel_credit", "coins", "new_coins", "balance_after", "delta", "reward_coins",
+        "price_coins", "unit_price", "bid_price", "subsidy_coins", "hunger", "hunger_after", "eaten", "gained",
+        "total_gained", "runs", "stop_reason", "output_qty", "batches", "dish_code", "food_code", "is_bound",
+        "crop_code", "quality_tier", "quantity", "used_weight", "max_weight", "durability", "max_durability",
+        "repair_count", "level", "star_level", "art_score", "fashion_score", "style", "can_offline",
+        "remaining_quota", "used_last_24h", "daily_limit", "remaining_today", "listing_ttl_sec", "fee_bps",
+        "fee_cooldown_remaining_sec", "evict_reason", "evicted_by", "close_reason", "refund_mode",
+        "delivered_to", "claim_expires_in_sec", "trade_unlocked", "ready_at", "remaining_sec",
+        "effective_cooldown_sec",
     )
     parts = [f"{k}={d[k]}" for k in key_order if d.get(k) not in (None, "", [], {})]
+    if isinstance(d.get("equipped_durability"), dict) and d["equipped_durability"]:
+        d_parts: List[str] = []
+        for slot, info in d["equipped_durability"].items():
+            if isinstance(info, dict):
+                sl = _SLOT_SHORT.get(slot, slot)
+                wear = info.get("wear")
+                w_s = f"(-{wear})" if wear is not None else ""
+                d_parts.append(f"{sl}:{info.get('durability')}/{info.get('max_durability')}{w_s}[{info.get('item_id')}]")
+        if d_parts:
+            parts.append("dur=" + ",".join(d_parts))
     if isinstance(d.get("item"), dict):
         it = d["item"]
         parts.append(
@@ -888,7 +981,7 @@ def _cmp_action_receipt(d: Dict[str, Any], cmd: str) -> Tuple[str, bool]:
     if isinstance(d.get("storage"), dict):
         st = d["storage"]
         parts.append(f"wh={st.get('used', '?')}({_cmp_res(st, skip_zero=True)})")
-    for extra_k in ("warnings", "risks", "interrupts", "rewards", "loot", "perk_choices", "choices"):
+    for extra_k in ("low_durability_warning", "warnings", "risks", "interrupts", "rewards", "loot", "perk_choices", "choices"):
         ev = d.get(extra_k)
         if ev:
             parts.append(f"{extra_k}={json.dumps(_cmp_strip_empty(ev), ensure_ascii=False, separators=(',', ':'))}")
@@ -953,6 +1046,8 @@ def format_compact_output(
         body, truncated = _cmp_post_listings(payload)
     elif cmd == "merchants":
         body, truncated = _cmp_merchants(payload)
+    elif cmd == "civic-orders":
+        body, truncated = _cmp_civic_orders(payload)
     elif cmd == "me-grids":
         body, truncated = _cmp_me_grids(payload)
     elif cmd == "me-items":
@@ -973,15 +1068,18 @@ def format_compact_output(
     elif cmd == "subusers":
         body, truncated = _cmp_subusers(payload)
     elif cmd == "arena-duels":
-        items = payload.get("items") or payload.get("duels") or []
-        body = "\n".join(
-            [f"# arena-duels ({len(items)})", "DUEL|BLK|TYPE|WAGER|ST|CHALLENGER|OPPONENT|WINNER"]
-            + [
-                f"{x.get('duel_id')}|{x.get('block_id')}|{x.get('duel_type')}|{x.get('wager_coins', 0)}c|"
-                f"{x.get('status')}|{x.get('challenger_id')}|{x.get('opponent_id')}|{x.get('winner_id') or '-'}"
-                for x in items
-            ]
-        )
+        if payload.get("duel_id") and "items" not in payload and "duels" not in payload:
+            body, truncated = _cmp_battle_or_exp(payload, cmd)
+        else:
+            items = payload.get("items") or payload.get("duels") or []
+            body = "\n".join(
+                [f"# arena-duels ({len(items)})", "DUEL|BLK|TYPE|WAGER|ST|CHALLENGER|OPPONENT|WINNER"]
+                + [
+                    f"{x.get('duel_id')}|{x.get('block_id')}|{x.get('duel_type')}|{x.get('wager_coins', 0)}c|"
+                    f"{x.get('status')}|{x.get('challenger_id')}|{x.get('opponent_id')}|{x.get('winner_id') or '-'}"
+                    for x in items
+                ]
+            )
     elif cmd in ("arena-accept", "exp-start", "exp-step", "exp-status"):
         body, truncated = _cmp_battle_or_exp(payload, cmd)
     elif cmd == "ledger":
@@ -1239,10 +1337,11 @@ def api_request(
     raise_on_error: bool = False,
 ) -> Dict[str, Any]:
     url = f"{base_url}{path}"
-    if query:
-        clean_q = {k: v for k, v in query.items() if v is not None}
-        if clean_q:
-            url += "?" + urllib.parse.urlencode(clean_q)
+    clean_q = {k: v for k, v in (query or {}).items() if v is not None}
+    if _COMPACT_QUERY and "compact" not in clean_q:
+        clean_q["compact"] = "true"
+    if clean_q:
+        url += "?" + urllib.parse.urlencode(clean_q)
     headers = {"Accept": "application/json", "Accept-Encoding": "gzip"}
     data = None
     if body is not None:
@@ -1384,9 +1483,16 @@ class WtClient:
         path: str,
         body: Optional[Dict[str, Any]] = None,
         *,
+        query: Optional[Dict[str, Any]] = None,
         idempotency_key: Optional[str] = None,
     ) -> Dict[str, Any]:
-        return self.request("POST", path, body=body if body is not None else {}, idempotency_key=idempotency_key)
+        return self.request(
+            "POST",
+            path,
+            body=body if body is not None else {},
+            query=query,
+            idempotency_key=idempotency_key,
+        )
 
     def delete(self, path: str) -> Dict[str, Any]:
         return self.request("DELETE", path)
@@ -1761,7 +1867,7 @@ def run_gather_loop(
 
 
 def main() -> None:
-    global _ACTIVE_IDEMPOTENCY_KEY, _PRETTY_OUTPUT, _OUTPUT_FORMAT, _RAW_OUT_PATH
+    global _ACTIVE_IDEMPOTENCY_KEY, _PRETTY_OUTPUT, _COMPACT_QUERY, _OUTPUT_FORMAT, _RAW_OUT_PATH
     parser = argparse.ArgumentParser(description="鲸鲸小镇 (WhaleTown) Agent CLI")
     parser.add_argument("--base-url", default=DEFAULT_BASE_URL, help="WhaleTown server base URL")
     parser.add_argument("--cred-file", default=str(DEFAULT_CRED_FILE), help="Path to local credentials JSON")
@@ -1775,6 +1881,12 @@ def main() -> None:
         action="store_true",
         default=None,
         help="格式化缩进输出 JSON（默认输出单行紧凑 JSON 以大幅节省 LLM token）",
+    )
+    parser.add_argument(
+        "--compact",
+        action="store_true",
+        default=False,
+        help="附加服务端省流查询参数 ?compact=true（省略 /recipes 镜像数组、/trade-post/listings 重复 asset 及 null/空数组/detail_endpoints；可与 --format compact 叠加）",
     )
     parser.add_argument(
         "--format",
@@ -1820,13 +1932,13 @@ def main() -> None:
     p_ntc.add_argument("--limit", type=int, default=10, help="分页上限（1..100，默认 10）")
     p_ntc.add_argument("--offset", type=int, default=0, help="分页偏移量（默认 0）")
 
-    p_eat = sub.add_parser("eat", help="食用水果、可生吃鲜果蔬或烹饪料理回复饱食度（上限 500，挑食递减最低保底 40%%）")
+    p_eat = sub.add_parser("eat", help="食用水果、篝火应急口粮、可生吃鲜果蔬或烹饪料理回复饱食度（上限 500，挑食递减最低保底 40%%）")
     p_eat.add_argument(
         "--dish",
         "--food",
         dest="dish",
         default=None,
-        help="可选：食物代码（料理如 FIELD_BREAD、HEARTY_STEW、WHALE_COFFEE，或可生吃鲜果蔬 APPLE、STRAWBERRY、TOMATO、CARROT）；留空吃基础水果",
+        help="可选：食物代码（绑定口粮 CAMPFIRE_RATION、料理如 FIELD_BREAD/HEARTY_STEW/WHALE_COFFEE，或可生吃鲜果蔬 APPLE/STRAWBERRY/TOMATO/CARROT）；留空吃基础水果",
     )
     p_eat.add_argument("--quality", choices=["NORMAL", "FINE", "RARE"], default="NORMAL", help="食用料理或可生吃鲜果蔬的品质档位")
     p_eat.add_argument("--qty", type=int, default=1, help="食用份数（默认 1）")
@@ -2171,7 +2283,7 @@ def main() -> None:
     p_fu2.add_argument("--gy", type=int, default=None)
 
     # Cooking (Phase 2)
-    p_ccat = sub.add_parser("cook-catalog", help="查看 13 道料理概览（默认 overview 省 token；支持 --tier 与 --full）")
+    p_ccat = sub.add_parser("cook-catalog", help="查看 15 道料理概览（默认 overview 省 token；支持 --tier 与 --full）")
     p_ccat.add_argument("--tier", type=int, choices=[1, 2, 3], default=None, help="可选：按料理档位筛选 (1/2/3)")
     p_ccat.add_argument("--full", action="store_true", help="输出完整烹饪与挑食规则明细")
     p_ck = sub.add_parser("cook", help="消耗农产品与基础材料烹制料理（配厨具在厨房每锅 +1 份并解锁专属料理）")
@@ -2183,6 +2295,11 @@ def main() -> None:
     p_ck.add_argument("--source-grid", default=None, help="可选：扣料仓库 grid_id")
     p_ck.add_argument("--target-grid", default=None, help="可选：成品直接入仓 grid_id")
     p_ck.add_argument("--no-cookware", action="store_true", help="跳过已装备厨具（仅对非厨具专属菜有效，不耗厨具耐久）")
+
+    p_cf = sub.add_parser("campfire", help="免厨房免技能简易篝火自炊：3 FRUIT + 1 WOOD → 1 份绑定应急口粮 CAMPFIRE_RATION（+40 饱食、无 Buff、不可交易/转账/交行商）")
+    p_cf.add_argument("--batches", type=int, default=1, help="制作份数（1..20，默认 1）")
+    p_cf.add_argument("--source-grid", default=None, help="可选：当前区块有权限的扣料仓库/储物柜 grid_id")
+    p_cf.add_argument("--target-grid", default=None, help="可选：直接存入当前区块自有仓库/个人储物柜 grid_id（绑定口粮不可存他人仓）")
 
     # Skill Tree (Account-bound progression: Agriculture/Horticulture & Driving School)
     p_stree = sub.add_parser("skills-tree", help="查看技能树概览（默认 overview 省 token；支持 --branch 与 --full）")
@@ -2221,6 +2338,13 @@ def main() -> None:
     p_mf.add_argument("--order", required=True, help="已中标的 merchant_order_id")
     p_mf.add_argument("--source-grid", default=None, help="可选：当前区块仓库或个人储物柜 grid_id（先扣随身不足再扣仓）")
     p_mf.add_argument("--goods-quality", choices=["NORMAL", "FINE", "RARE"], default=None, help="可选：交付农产品时强制指定品质档位")
+
+    # Inner-ring Micro Civic Buyback Orders (v1.5.2)
+    sub.add_parser("civic-orders", help="只读查看内环微额市政收购单目录与本人资格/24h 剩余额度（免竞拍固定微利小单，限广场与一环）")
+    p_cs = sub.add_parser("civic-submit", help="在中心广场或一环区块提交内环微额市政收购单（成熟号+低净资产或近24h行商≤3次，每日硬限3单）")
+    p_cs.add_argument("order_code", nargs="?", default=None, help="收购单代码（如 CIVIC_ORE_S / CIVIC_WOOD_S / CIVIC_SALT_S / CIVIC_FRUIT_S / CIVIC_MIXED_S；也支持 --order）")
+    p_cs.add_argument("--order", dest="order_opt", default=None, help="收购单代码（位置参数的可选命名别名）")
+    p_cs.add_argument("--source-grid", default=None, help="可选：当前区块有权限的仓库或个人储物柜 grid_id（先扣随身不足再扣仓）")
 
     # Trade & Transfer
     p_tr = sub.add_parser("transfer", help="向同区块居民单向转账或移交物资/农产品/种子/道具/地块/艺术品/服饰")
@@ -2280,9 +2404,9 @@ def main() -> None:
     p_pls.add_argument(
         "--status",
         type=str.upper,
-        choices=["OPEN", "FILLED", "CANCELLED", "ALL"],
+        choices=["OPEN", "FILLED", "CANCELLED", "EXPIRED", "EVICTED", "UNCLAIMED", "CLAIMED", "PURGED", "ALL"],
         default=None,
-        help="可选：按挂单状态筛选（默认 OPEN；查 FILLED/CANCELLED/ALL 需配合 --mine，支持跨区自查且免中继塔）",
+        help="可选：按挂单状态筛选（默认 OPEN；查个人历史/待领需配合 --mine；挂单亭亭主可传 --grid <gid> --status FILLED 查本亭公开成交摘要）",
     )
     p_pls.add_argument("--item", default=None, help="可选：按品名代码筛选（如 ORE、WOOD、WHEAT、FIELD_BREAD、small_vehicle）")
     p_pls.add_argument("--seller", default=None, help="可选：按卖家 resident_id 筛选")
@@ -2298,9 +2422,24 @@ def main() -> None:
     p_pf = sub.add_parser("post-fill", help="成交挂单亭挂单（支持位置参数或 --listing）")
     p_pf.add_argument("listing_id", nargs="?", default=None, help="挂单 listing_id（也支持 --listing）")
     p_pf.add_argument("--listing", dest="listing_opt", default=None, help="挂单 listing_id（位置参数的可选命名别名）")
-    p_pc = sub.add_parser("post-cancel", help="撤回自己的挂单（支持位置参数或 --listing）")
+    p_pc = sub.add_parser("post-cancel", help="撤回自己的挂单（支持位置参数或 --listing；对 EXPIRED/EVICTED 待领单也可自动领回）")
     p_pc.add_argument("listing_id", nargs="?", default=None, help="挂单 listing_id（也支持 --listing）")
     p_pc.add_argument("--listing", dest="listing_opt", default=None, help="挂单 listing_id（位置参数的可选命名别名）")
+
+    p_pcfg = sub.add_parser("post-config", help="亭主配置自家挂单亭默认挂单有效期 TTL (6h~168h) 与原生抽成费率 fee_bps (0~500，改费率带冷却，仅对新单生效)")
+    p_pcfg.add_argument("--grid", required=True, help="自有挂单亭 grid_id（支持远程配置）")
+    p_pcfg.add_argument("--ttl-sec", type=int, default=None, help="可选：新挂单默认有效时长（秒，21600..604800，即 6h..168h）")
+    p_pcfg.add_argument("--ttl-hours", type=int, default=None, help="可选：新挂单默认有效时长（小时，6..168，与 --ttl-sec 二选一）")
+    p_pcfg.add_argument("--fee-bps", type=int, default=None, help="可选：挂单亭抽成费率（0..500 bps，即 0%%..5%%，修改存在冷却期）")
+
+    p_pev = sub.add_parser("post-evict", help="亭主清退本亭在架单（卖家被拉黑/失权，或挂单滞留 >= 24h；零没收防瞬移退货）")
+    p_pev.add_argument("listing_id", nargs="?", default=None, help="要清退的 listing_id（也支持 --listing）")
+    p_pev.add_argument("--listing", dest="listing_opt", default=None, help="要清退的 listing_id（位置参数的可选命名别名）")
+
+    p_pclm = sub.add_parser("post-claim", help="领回自己的 EXPIRED/EVICTED 待领暂存实物挂单（须身处原区块或在原区块有空仓，防跨区瞬移）")
+    p_pclm.add_argument("listing_id", nargs="?", default=None, help="待领挂单 listing_id（也支持 --listing）")
+    p_pclm.add_argument("--listing", dest="listing_opt", default=None, help="待领挂单 listing_id（位置参数的可选命名别名）")
+    p_pclm.add_argument("--target-grid", default=None, help="可选：直接领回原区块内指定有权限仓库 grid_id")
 
     # Global plain-text forum
     p_fl = sub.add_parser("forum-list", help="分页浏览全局纯文本论坛帖子列表（默认概览不含完整正文省 token；支持 --full）")
@@ -2435,7 +2574,8 @@ def main() -> None:
     p_est.add_argument("--squad", default=None, help="可选：逗号分隔的 1..3 只首发阵容 subuser_id")
     p_est.add_argument("--confirm", action="store_true")
 
-    sub.add_parser("exp-status", help="查看当前远洋副本节点、SAN、血量与临时捕获列表")
+    p_estat = sub.add_parser("exp-status", help="查看当前远洋副本节点、SAN、血量与临时捕获列表")
+    p_estat.add_argument("--log-mode", choices=["summary", "full"], default=None, help="可选：附带本节点最近一场战斗的战报（summary/full）")
 
     p_estep = sub.add_parser("exp-step", help="推进当前远洋副本节点动作（fight/bypass/capture/event_choice/rest/use_item/choose_branch/retreat）")
     p_estep.add_argument("--action", choices=["fight", "bypass", "capture", "event_choice", "rest", "use_item", "choose_branch", "retreat"], required=True)
@@ -2445,6 +2585,7 @@ def main() -> None:
     p_estep.add_argument("--quality", choices=["NORMAL", "FINE", "RARE"], default="NORMAL")
     p_estep.add_argument("--choice", type=int, default=0, help="事件选项或下步分支索引（0/1/2）")
     p_estep.add_argument("--claim", default=None, help="结算/撤离时指定带回的临时捕获 temp_id（逗号分隔）")
+    p_estep.add_argument("--log-mode", choices=["summary", "full"], default=None, help="战斗战报模式：summary（默认精简摘要）/ full（完整逐回合 tick_log）")
 
     sub.add_parser("subusers", help="查看我的全部 subuser 随从、面板、天赋与待选升星副词条")
 
@@ -2475,12 +2616,15 @@ def main() -> None:
     p_aacc = sub.add_parser("arena-accept", help="接受同区块 PvP 约战并即时结算 3v3 战斗")
     p_aacc.add_argument("--duel", required=True)
     p_aacc.add_argument("--squad", required=True, help="逗号分隔的 1..3 只出战 subuser_id")
+    p_aacc.add_argument("--log-mode", choices=["summary", "full"], default=None, help="战斗战报模式：summary（默认精简摘要）/ full（完整逐回合 tick_log）")
 
     p_acan = sub.add_parser("arena-cancel", help="取消未开打的 PvP 约战（赌注全额退回）")
     p_acan.add_argument("--duel", required=True)
 
-    p_als = sub.add_parser("arena-duels", help="查看与我相关的 PvP 约战记录")
+    p_als = sub.add_parser("arena-duels", help="查看与我相关的 PvP 约战记录（传 --duel 可拉取单场完整复盘）")
     p_als.add_argument("--status", choices=["OPEN", "RESOLVED", "CANCELLED", "EXPIRED"], default=None)
+    p_als.add_argument("--duel", default=None, help="可选：指定 duel_id 查询单场详情与战报复盘")
+    p_als.add_argument("--log-mode", choices=["summary", "full"], default=None, help="可选：附带战报模式（summary/full；查单场默认 full）")
 
     args = parser.parse_args()
     base = args.base_url.rstrip("/")
@@ -2488,6 +2632,7 @@ def main() -> None:
     _ACTIVE_IDEMPOTENCY_KEY = args.idempotency_key
     if args.pretty is not None:
         _PRETTY_OUTPUT = bool(args.pretty)
+    _COMPACT_QUERY = bool(getattr(args, "compact", False))
     _OUTPUT_FORMAT = resolve_output_format(args.format, args.pretty)
     env_raw_out = os.environ.get("WT_RAW_OUT")
     if args.raw_out is not None:
@@ -3094,6 +3239,18 @@ def main() -> None:
                 },
                 tok,
             )
+        elif args.cmd == "campfire":
+            res = api_request(
+                base,
+                "POST",
+                "/cook/campfire",
+                {
+                    "batches": args.batches,
+                    "source_grid_id": args.source_grid,
+                    "target_grid_id": args.target_grid,
+                },
+                tok,
+            )
         elif args.cmd == "skills-me":
             res = api_request(
                 base,
@@ -3164,6 +3321,22 @@ def main() -> None:
                     "merchant_order_id": args.order,
                     "source_grid_id": args.source_grid,
                     "goods_quality": args.goods_quality,
+                },
+                tok,
+            )
+        elif args.cmd == "civic-orders":
+            res = api_request(base, "GET", "/civic/orders", token=tok)
+        elif args.cmd == "civic-submit":
+            c_code = args.order_opt if args.order_opt is not None else args.order_code
+            if not c_code:
+                parser.error("civic-submit 需要提供收购单代码，例如: wt.py civic-submit CIVIC_ORE_S")
+            res = api_request(
+                base,
+                "POST",
+                "/civic/orders/submit",
+                {
+                    "order_code": c_code,
+                    "source_grid_id": args.source_grid,
                 },
                 tok,
             )
@@ -3252,6 +3425,31 @@ def main() -> None:
             if not lid:
                 parser.error("post-cancel 需要提供 listing_id，例如: wt.py post-cancel <listing_id> 或 --listing <listing_id>")
             res = api_request(base, "POST", "/trade-post/cancel", {"listing_id": lid}, tok)
+        elif args.cmd == "post-config":
+            if args.ttl_sec is not None and args.ttl_hours is not None:
+                parser.error("post-config 不能同时指定 --ttl-sec 和 --ttl-hours")
+            ttl_val = args.ttl_sec if args.ttl_sec is not None else (args.ttl_hours * 3600 if args.ttl_hours is not None else None)
+            if ttl_val is None and args.fee_bps is None:
+                parser.error("post-config 至少需要指定 --ttl-sec / --ttl-hours 或 --fee-bps 之一")
+            body_cfg: Dict[str, Any] = {"grid_id": args.grid}
+            if ttl_val is not None:
+                body_cfg["listing_ttl_sec"] = ttl_val
+            if args.fee_bps is not None:
+                body_cfg["fee_bps"] = args.fee_bps
+            res = api_request(base, "POST", "/trade-post/config", body_cfg, tok)
+        elif args.cmd == "post-evict":
+            lid = args.listing_opt if args.listing_opt is not None else args.listing_id
+            if not lid:
+                parser.error("post-evict 需要提供 listing_id，例如: wt.py post-evict <listing_id> 或 --listing <listing_id>")
+            res = api_request(base, "POST", "/trade-post/evict", {"listing_id": lid}, tok)
+        elif args.cmd == "post-claim":
+            lid = args.listing_opt if args.listing_opt is not None else args.listing_id
+            if not lid:
+                parser.error("post-claim 需要提供 listing_id，例如: wt.py post-claim <listing_id> 或 --listing <listing_id>")
+            body_clm: Dict[str, Any] = {"listing_id": lid}
+            if args.target_grid:
+                body_clm["target_grid_id"] = args.target_grid
+            res = api_request(base, "POST", "/trade-post/claim", body_clm, tok)
         elif args.cmd == "forum-list":
             res = api_request(
                 base,
@@ -3477,23 +3675,26 @@ def main() -> None:
                 tok,
             )
         elif args.cmd == "exp-status":
-            res = api_request(base, "GET", "/expedition/status", token=tok)
+            res = api_request(base, "GET", "/expedition/status", token=tok, query={"log_mode": args.log_mode})
         elif args.cmd == "exp-step":
             squad_list = [s.strip() for s in args.squad.split(",") if s.strip()] if args.squad else None
             claim_list = [s.strip() for s in args.claim.split(",") if s.strip()] if args.claim else None
+            step_body: Dict[str, Any] = {
+                "action": args.action,
+                "squad_ids": squad_list,
+                "lure_code": args.lure,
+                "item_code": args.item,
+                "quality_tier": args.quality,
+                "choice_index": args.choice,
+                "claim_temp_ids": claim_list,
+            }
+            if args.log_mode:
+                step_body["log_mode"] = args.log_mode
             res = api_request(
                 base,
                 "POST",
                 "/expedition/step",
-                {
-                    "action": args.action,
-                    "squad_ids": squad_list,
-                    "lure_code": args.lure,
-                    "item_code": args.item,
-                    "quality_tier": args.quality,
-                    "choice_index": args.choice,
-                    "claim_temp_ids": claim_list,
-                },
+                step_body,
                 tok,
             )
         elif args.cmd == "subusers":
@@ -3546,17 +3747,35 @@ def main() -> None:
             )
         elif args.cmd == "arena-accept":
             squad_list = [s.strip() for s in args.squad.split(",") if s.strip()]
+            acc_body: Dict[str, Any] = {"duel_id": args.duel, "squad_ids": squad_list}
+            if args.log_mode:
+                acc_body["log_mode"] = args.log_mode
             res = api_request(
                 base,
                 "POST",
                 "/arena/duel/accept",
-                {"duel_id": args.duel, "squad_ids": squad_list},
+                acc_body,
                 tok,
             )
         elif args.cmd == "arena-cancel":
             res = api_request(base, "POST", "/arena/duel/cancel", {"duel_id": args.duel}, tok)
         elif args.cmd == "arena-duels":
-            res = api_request(base, "GET", "/arena/duels", token=tok, query={"status": args.status})
+            if args.duel:
+                res = api_request(
+                    base,
+                    "GET",
+                    f"/arena/duels/{args.duel}",
+                    token=tok,
+                    query={"log_mode": args.log_mode},
+                )
+            else:
+                res = api_request(
+                    base,
+                    "GET",
+                    "/arena/duels",
+                    token=tok,
+                    query={"status": args.status, "log_mode": args.log_mode},
+                )
         else:
             raise ValueError(f"Unknown command: {args.cmd}")
 

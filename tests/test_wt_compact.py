@@ -816,5 +816,215 @@ class TestCliIntegration(unittest.TestCase):
             wt._OUTPUT_FORMAT = old_fmt
 
 
+class TestV152CompactIntegration(unittest.TestCase):
+    def test_v152_new_commands_and_fields_compact_formatting(self) -> None:
+        # 1. civic-orders & civic-submit
+        civic_list = {
+            "summary": {"current_block": "3,3", "eligible": True, "used_last_24h": 1, "daily_limit": 3, "remaining_today": 2},
+            "items": [
+                {
+                    "order_code": "CIVIC_ORE_S",
+                    "title": "内环矿石微收",
+                    "materials": {"ORE": 8},
+                    "reward_coins": 48,
+                    "unit_price": 6.0,
+                    "can_submit_now": True,
+                }
+            ],
+        }
+        out_co = wt.format_compact_output("civic-orders", civic_list, raw_out_path="none")
+        self.assertIn("CIVIC_ORE_S", out_co)
+        self.assertIn("ORE×8", out_co)
+        self.assertIn("48c", out_co)
+        self.assertIn("elig=Y", out_co)
+
+        civic_sub = {
+            "fulfillment_id": "civ_abc123",
+            "order_code": "CIVIC_ORE_S",
+            "block_id": "3,3",
+            "reward_coins": 48,
+            "new_coins": 148,
+            "used_last_24h": 2,
+            "daily_limit": 3,
+            "remaining_today": 1,
+        }
+        out_cs = wt.format_compact_output("civic-submit", civic_sub, raw_out_path="none")
+        for tok in ("fulfillment_id=civ_abc123", "order_code=CIVIC_ORE_S", "reward_coins=48", "remaining_today=1"):
+            self.assertIn(tok, out_cs)
+
+        # 2. campfire
+        cf_res = {
+            "food_code": "CAMPFIRE_RATION",
+            "is_bound": True,
+            "batches": 2,
+            "output_qty": 2,
+            "delivered_to": "inventory",
+        }
+        out_cf = wt.format_compact_output("campfire", cf_res, raw_out_path="none")
+        for tok in ("food_code=CAMPFIRE_RATION", "is_bound=True", "output_qty=2", "delivered_to=inventory"):
+            self.assertIn(tok, out_cf)
+
+        # 3. post-config, post-evict, post-claim
+        pcfg = {"grid_id": "A:3,3:4,4", "block_id": "3,3", "listing_ttl_sec": 172800, "fee_bps": 200, "fee_cooldown_remaining_sec": 10800}
+        out_pcfg = wt.format_compact_output("post-config", pcfg, raw_out_path="none")
+        for tok in ("grid_id=A:3,3:4,4", "listing_ttl_sec=172800", "fee_bps=200"):
+            self.assertIn(tok, out_pcfg)
+
+        pev = {"listing_id": "lst_old1", "status": "EVICTED", "evict_reason": "STALE_24H", "refund_mode": "PENDING_CLAIM"}
+        out_pev = wt.format_compact_output("post-evict", pev, raw_out_path="none")
+        for tok in ("listing_id=lst_old1", "evict_reason=STALE_24H", "refund_mode=PENDING_CLAIM"):
+            self.assertIn(tok, out_pev)
+
+        pclm = {"listing_id": "lst_old1", "status": "CLAIMED", "delivered_to": "A:3,3:1,1"}
+        out_pclm = wt.format_compact_output("post-claim", pclm, raw_out_path="none")
+        for tok in ("listing_id=lst_old1", "status=CLAIMED", "delivered_to=A:3,3:1,1"):
+            self.assertIn(tok, out_pclm)
+
+        # 4. arena-duels --duel <id> returns single duel dict with tick_log
+        single_duel = {
+            "duel_id": "duel_v152",
+            "status": "RESOLVED",
+            "winner_id": "res_w",
+            "duel_type": "WAGER",
+            "wager_coins": 200,
+            "battle": {
+                "result": "ALLY_WIN",
+                "ticks": 18,
+                "tick_log": [{"tick": i, "action": "hit"} for i in range(1, 19)],
+                "ally_summary": [{"name": "A1", "final_hp": 90, "max_hp": 120, "total_damage": 210}],
+            },
+        }
+        with tempfile.TemporaryDirectory() as td:
+            raw_path = Path(td) / "duel_single.json"
+            out_sd = wt.format_compact_output("arena-duels", single_duel, raw_out_path=raw_path)
+            for tok in ("duel_id=duel_v152", "BATTLE: winner=ALLY_WIN turns=18", "A1(90/120,dmg=210)", f"raw:{raw_path}("):
+                self.assertIn(tok, out_sd)
+
+        # 5. move equipped_durability wear & warning
+        move_res = {
+            "current_block": "4,3",
+            "toll_paid": 6,
+            "equipped_durability": {
+                "backpack": {"item_id": "itm_bp", "name": "Pack", "durability": 4, "max_durability": 60, "wear": 1},
+                "vehicle": {"item_id": "itm_vh", "name": "Cart", "durability": 20, "max_durability": 50, "wear": 0},
+            },
+            "low_durability_warning": ["Pack 剩余耐久仅 4"],
+        }
+        out_mv = wt.format_compact_output("move", move_res, raw_out_path="none")
+        for tok in ("dur=bp:4/60(-1)[itm_bp],veh:20/50(-0)[itm_vh]", "low_durability_warning="):
+            self.assertIn(tok, out_mv)
+
+        # 6. inbox unclaimed_trade_listings, block TRADE_POST metrics, post-listings fee_bps/expires, me current_block_info
+        inbox_uc = {
+            "peek": True,
+            "unclaimed_trade_listings": [
+                {"listing_id": "lst_uc1", "status": "EXPIRED", "block_id": "3,3", "grid_id": "A:3,3:2,2", "resource_type": "ORE", "quantity": 10, "claim_expires_in_sec": 86400}
+            ],
+        }
+        out_iuc = wt.format_compact_output("inbox", inbox_uc, raw_out_path="none")
+        self.assertIn("[UNCLAIMED_TRADE]", out_iuc)
+        self.assertIn("lst_uc1 EXPIRED @(3,3) A:3,3:2,2 ORE×10 exp:24.0h", out_iuc)
+
+        blk_tp = {
+            "block_id": "3,3",
+            "name": "Plaza",
+            "counts": {"online_residents": 5, "buildings": 1, "free_grids": 10},
+            "buildings": [
+                {"grid_id": "A:3,3:5,5", "building_type": "TRADE_POST", "owner_id": "res_tp", "public_access": True, "fee_bps": 150, "active_buy_listings": 2, "active_sell_listings": 7, "listing_ttl_sec": 259200}
+            ],
+        }
+        out_btp = wt.format_compact_output("block", blk_tp, raw_out_path="none")
+        self.assertIn("A:3,3:5,5|TRADE_POST|res_tp|Y|b=2/s=7,fee=150bps,ttl=72.0h", out_btp)
+
+        pl_gov = {
+            "summary": {"block_id": "3,3", "status_filter": "OPEN"},
+            "items": [
+                {"listing_id": "lst_g1", "grid_id": "A:3,3:5,5", "side": "SELL_RESOURCE", "resource_type": "ORE", "quantity": 10, "price_coins": 60, "unit_price": 6.0, "seller_id": "res_s", "fee_bps": 150, "expires_in_sec": 7200}
+            ],
+        }
+        out_plg = wt.format_compact_output("post-listings", pl_gov, raw_out_path="none")
+        self.assertIn("FEE|EXP", out_plg)
+        self.assertIn("lst_g1|A:3,3:5,5|SELL_R|ORE|10|60|6.0|res_s|-|150bps|2.0h", out_plg)
+
+    def test_compact_query_and_format_compact_coexist_without_conflict(self) -> None:
+        captured_urls: list = []
+
+        class _FakeResp:
+            headers: dict = {}
+
+            def __init__(self, body: bytes) -> None:
+                self._body = body
+
+            def read(self) -> bytes:
+                return self._body
+
+            def __enter__(self) -> "_FakeResp":
+                return self
+
+            def __exit__(self, *_args: object) -> None:
+                return None
+
+        me_resp = {
+            "resident_id": "res_combo",
+            "nickname": "ComboAgent",
+            "current_block": "3,3",
+            "coins": 300,
+            "travel_credit": 50,
+            "hunger": 400,
+            "max_hunger": 500,
+            "inventory": {"ORE": 5, "WOOD": 0, "SALT": 0, "FRUIT": 0, "used_weight": 5, "max_weight": 100},
+            "current_block_info": {"online_residents": 3, "yield_multiplier": 0.8},
+            "action_hints": ["1料=10路费券"],
+        }
+
+        def fake_urlopen(req, timeout=25):
+            captured_urls.append(req.full_url)
+            return _FakeResp(json.dumps(me_resp, ensure_ascii=False).encode("utf-8"))
+
+        buf_out = io.StringIO()
+        old_state = (wt._PRETTY_OUTPUT, wt._COMPACT_QUERY, wt._OUTPUT_FORMAT, wt._RAW_OUT_PATH, wt._ACTIVE_IDEMPOTENCY_KEY)
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                cred = Path(td) / "cred.json"
+                cred.write_text(json.dumps({"permanent_token": "tok_combo"}), encoding="utf-8")
+                with ExitStack() as stack:
+                    stack.enter_context(mock.patch.object(wt.urllib.request, "urlopen", side_effect=fake_urlopen))
+                    stack.enter_context(
+                        mock.patch.object(
+                            sys,
+                            "argv",
+                            [
+                                "wt.py",
+                                "--base-url",
+                                "https://example.test",
+                                "--cred-file",
+                                str(cred),
+                                "--compact",
+                                "--format",
+                                "compact",
+                                "--raw-out",
+                                "none",
+                                "me",
+                            ],
+                        )
+                    )
+                    stack.enter_context(redirect_stdout(buf_out))
+                    wt.main()
+            self.assertEqual(len(captured_urls), 1)
+            self.assertIn("compact=true", captured_urls[0])
+            out = buf_out.getvalue()
+            self.assertIn("ME ComboAgent(res_combo) @(3,3)", out)
+            self.assertIn("blk:online=3,x0.8", out)
+            self.assertIn("HINTS: 1料=10路费券", out)
+        finally:
+            (
+                wt._PRETTY_OUTPUT,
+                wt._COMPACT_QUERY,
+                wt._OUTPUT_FORMAT,
+                wt._RAW_OUT_PATH,
+                wt._ACTIVE_IDEMPOTENCY_KEY,
+            ) = old_state
+
+
 if __name__ == "__main__":
     unittest.main()

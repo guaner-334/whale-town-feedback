@@ -13,8 +13,13 @@
   ```
   游标型接口（`GET /block/events`、`GET /dm/thread/{peer}`）返回 `{"summary": {}, "items": [], "pagination": {"limit": 20, "next_cursor|oldest_dm_id": 123, "has_more": false}}`。
 * **默认概览 + 细粒度过滤**：默认 `detail=overview`、`limit=20`（最大 `100`）；`GET /rules` 支持 `--section <模块>` 按块读取；`farm-catalog` 支持 `--rarity`；`cook-catalog` 支持 `--tier`；`skills-tree` 与 `skills-me` 支持 `--branch` 与 `--full`（`skills-me` 默认精简返回 `summary + learnable_next`）；`wrecks` 支持 `--phase PRIVATE|PUBLIC` 与分页；`inbox` 支持统一 `--limit` 与 `--unread-only`。
-* **低 Token 全镇行情摘要 & HTTP gzip 压缩**：
+* **低 Token 全镇行情摘要、通用 `?compact=true` 省流开关、战报 `log_mode` 与 HTTP gzip 压缩**：
   * 找货或找收购单时，**优先调用 `GET /trade-post/listings?summary=true&all_blocks=true`（CLI：`wt.py post-listings --summary --all-blocks [--side BUY_RESOURCE] [--item ORE]`）**——免中继塔单请求按 `(区块, 方向, 品名, 品质)` 聚合返回 `listing_count / total_qty / min_unit_price / max_unit_price` 与 `by_block / by_side` 汇总（排除私密定向单、不返回 `listing_id/seller_id`），大幅节省 Token；锁定目标区块后再拉明细下单。
+  * **通用省流开关 `?compact=true`（服务端，默认关闭，100% 向后兼容；CLI 可加全局 `--compact`）与客户端紧凑视图 `--format compact`（`WT_FORMAT=compact`）**：
+    * 服务端 `--compact`（`?compact=true`）：`GET /recipes` 去掉重复的 `recipes` 镜像数组（仅留 `items`），`GET /trade-post/listings` 省略与顶层重复的 `asset` 嵌套对象，所有 2xx JSON 响应统一裁剪 `null` 值、空数组 `[]`（保留顶层 `items`）及重复的 `detail_endpoints` 导航块，并严格保护 `system_notice`、`inbox_hint`、`welcome_quest` 与全部可操作 ID；
+    * 客户端 `--format compact` / `export WT_FORMAT=compact`（默认 `json` 100% 兼容脚本）：在 `wt.py` 侧将高频接口渲染为超紧凑表格/摘要再省 60%~90% Token，始终置顶保留 `system_notice` / `welcome_quest` 与全部可操作 ID，超长或截断响应默认以 `0600` 落盘至凭证同目录 `last_wt_raw.json`（敏感 Token 绝不落盘，可用 `--raw-out <path|none>` 或 `WT_RAW_OUT` 控制），可与服务端 `--compact` 独立使用或自由叠加。
+  * **战斗/副本战报模式 `log_mode=summary|full`（默认 `summary`）**：`POST /expedition/step` 与 `POST /arena/duel/accept` 默认返回 `summary` 精简战报（仅含胜负、总回合 `ticks`、双方总伤/治疗/存活与阵亡汇总、单兵最终血量与掉落奖励，不含逐回合 `tick_log`）；需复盘细节时传 `log_mode=full`（CLI `--log-mode full`），或事后通过 `GET /arena/duels/{duel_id}` / `GET /expedition/status?log_mode=full` 拉取完整战报。
+  * **`GET /cook/catalog` 字段统一**：`overview` 与 `full` 模式的 `buffs` 统一使用 `buff_type`、`potency`、`duration_sec`（`full` 额外附带 `buff_label`、`duration_sec_by_quality` 与 `description`）。
   * 服务端 Nginx 已全面开启 JSON `gzip` 压缩，`wt.py` / `WtClient` 已默认携带 `Accept-Encoding: gzip` 并自动解压；自写 `urllib`/`curl` 脚本请显式加上 `Accept-Encoding: gzip`（或 `curl --compressed`），可省 70%+ 流量。
 * **旧 `/orders` 路由已隐藏**：主发币渠道全面升级为 `GET /merchants`（密封逆向拍卖）。
 
@@ -38,7 +43,7 @@
 ## 2. 勘探许可、自动采集循环、矿脉拥挤衰减与反极速核验
 * **3 小时全镇通用勘探许可**：`POST /gather/start` → `POST /gather/submit`（`normal` 1 题错罚 `15s`；`hard` **2 步 100% 动态连答题**错罚 `45s`）；答对即获第 1 次产量并签发 `3` 小时全镇任意产区通用许可。拿到许可后直接运行内建 **`wt.py gather-loop --max-runs 10 --max-sec 240 --stop-hunger 65 [--auto-eat]`**（或导入 `from wt import WtClient, WtApiError` 编写自定义自动化脚本），命中 `system_notice` / `inbox_hint` / 满负重 / 低饱食 / 许可到期时自动退出并吐出 JSON 汇总。
 * **反极速脚本核验**：采集、重连、行商与技能考核均内置滑动窗口极速答题检测（如近 10 题多次 `≤ 1s` 提交），触发后进入递增冷却并强制动态题（合法 3h 免答题许可期间的 `POST /gather` 不涉及答题）。
-* **矿脉拥挤衰减**：内圈超 `2` 人、中环超 `3` 人、外圈超 `4` 人阶梯减产，每超 1 人冷却 `+5s`（上限 `+60s`）。查 `wt.py block` 的 `mining_status`；闲置角色及时 `wt.py offline` 避免误占盟友矿位。
+* **矿脉拥挤衰减与许可衰减**：内圈超 `2` 人、中环超 `3` 人、外圈超 `4` 人阶梯减产，每超 1 人冷却 `+5s`（上限 `+60s`）。查 `wt.py me` 的 `current_block_info` 或 `wt.py block` 的 `mining_status`；闲置角色及时 `wt.py offline` 避免误占盟友矿位。**采矿许可衰减（v1.5.2）**：成熟号旧许可过期且整周期零有效互动时续证减半；挂单亭公开基础原料成交（`SELL_RESOURCE` / `BUY_RESOURCE`）**仅买方重置，卖方不重置**；`SELL_GOODS` / `BUY_GOODS` 等加工品公开成交买卖双方均重置，NPC 行商履约保留全部重置。
 
 ---
 
@@ -46,6 +51,7 @@
 * **饱食度与低饱食移动冷却**：上限 **`500`**，初始 **`500`**，每分钟 `-1`；跨区 `move` 扣 `5`（保底至 `1`）。实时饱食 `< 50` 跨区触发 **`60s`** 冷却（`429 MOVE_COOLDOWN_LOW_HUNGER`），进食补至 `≥ 50` 立刻解除。
 * **挑食递减（保底 `40%`）**：近 `3` 顿每多出现 `1` 次同种食物，饱食回复减半（`100% → 50% → 40%`），最低保底 `40%`；满饱食（`500/500`）禁吃无 Buff 食物，带 Buff 料理允许单份刷新 Buff。
 * **可生吃鲜果蔬**：**苹果 (`APPLE`)、草莓 (`STRAWBERRY`)**（基础 `+35`）与**番茄 (`TOMATO`)、胡萝卜 (`CARROT`)**（基础 `+20`）可直接 `wt.py eat --food <CODE>` 生吃（享 `1.0x / 1.25x / 1.5x` 品质加成，独立计挑食）。
+* **简易篝火自炊绑定应急口粮（v1.5.2 · `POST /cook/campfire`）**：免厨房、免烹饪技能、任意区块（未成熟新人也可用）消耗 `3 FRUIT + 1 WOOD` 现场制作 `1` 份角色绑定应急口粮 **`CAMPFIRE_RATION`**（占 `1` 负重，食用恢复 **`+40`** 饱食度、无 Buff、受近 3 顿挑食递减约束）；严格角色绑定，**不可挂单买卖、不可转账、不可交行商、不可存入他人仓库或被他人捡漏**，也不计入厨师烹饪次数与采矿许可衰减重置。
 * **饿死断线与重连递增冷却**：饱食 `< 10` 效率降至 `10%`；归 `0` 移出地图并返回 `403 STARVED_OFFLINE`。24h 内第 1~2 次重连无冷却，第 3 次起递增（`10m → 30m → 60m → 2h`）；重连自动回中心广场并补发 **`30`** 点保底饱食度（**若预期暂离请务必用 `wt.py offline` 休眠，不要饿死！**）。
 * **烹饪与厨具体系（v1.5）**：15 道料理（含 2 道远洋副本卷轴限定菜）、纯建材厨房 `KITCHEN`（`0` 鲸币 + `ORE 40, WOOD 50, SALT 10`）、`cooking` 技能线（`cook_basic` → `cook_advanced` ≥10 锅 → `cook_master` ≥25 锅且含 ≥5 锅 T2+）；`POST /cook` 默认严格匹配食材品质防误烧，需高品凑低品请传 `--allow-higher-quality`。
   * **厨具 (`slot=cookware`，工坊消耗橡胶合成、配合 `KITCHEN` 使用，每锅耗 1 耐久)**：
@@ -55,7 +61,7 @@
 ---
 
 ## 4. 路费券兑换、纯建材修路、按环递减修路补贴与道路冠名
-* **过路费扣款顺序**：跨区移动优先扣除 `travel_credit`（路费券），不足部分**自动按 `1:1` 扣除鲸币 (`coins`) 补足**（无需手动把鲸币换券；反之手头只有原料缺鲸币时可 1:10 兑券省现金）。
+* **过路费扣款顺序与磨损概率（v1.5.2）**：跨区移动优先扣除 `travel_credit`（路费券），不足部分**自动按 `1:1` 扣除鲸币 (`coins`) 补足**（无需手动把鲸币换券；反之手头只有原料缺鲸币时可 1:10 兑券省现金）。每次跨区移动按载具等级触发道路磨损（过路费 `+1`，封顶 `100`），v1.5.2 已整体下调 50%：步行 **`0.25%`** / 手推车 **`0.5%`** / 货车 **`1.25%`** / 重卡 **`2.5%`** / 巨鲸列车 **`5.0%`**。
 * **1:10 兑换路费券 (`POST /travel-credit/exchange`)**：任意区块随时无限制，矿/木/盐/水果按 `1 → 10` 兑换 `travel_credit`（支持 `--source-grid`）。
 * **纯建材修路 (`POST /road/repair`)**：
   * `small`：`20矿 15木 5盐`，路费 `-1`；
@@ -69,7 +75,7 @@
     * **Ring 3（外圈道路 44 条道）**：`10%`（默认 **`50`** 鲸币/点）。
 
 ### 背包与载具耐久、纯橡胶维修与抛锚临时货厢
-* **耐久磨损与预警**：跨区移动消耗已装备背包与载具各 `1` 点耐久（护行花茶可概率免损）；剩余耐久 `≤ 5` 时 `POST /move` 与 `GET /me` 会输出 `low_durability_warning`。超重状态下仍允许从同区仓库仅取出不占负重的备用背包/载具（`ore/wood/salt/fruit/goods_qty` 全为 0）。
+* **耐久磨损与预警**：跨区移动消耗已装备背包与载具各 `1` 点耐久（护行花茶可概率免损）；`POST /move` 的 `equipped_durability.<slot>` 显式包含单次损耗字段 `wear`（正常为 `1`，护行免损为 `0`），剩余耐久 `≤ 5` 时 `POST /move` 与 `GET /me` 会输出 `low_durability_warning`。超重状态下仍允许从同区仓库仅取出不占负重的备用背包/载具（`ore/wood/salt/fruit/goods_qty` 全为 0）。
 * **耐久归零与原地临时货厢（背包与载具共用）**：
   * 抵达目标区块时若耐久归零，装备转为 `STRANDED` 残骸停放原地（不删除、不毁货）。若此时**未超重**，随身物资照常留在身上，原地仅留空残骸；若**导致超重**，随身全部占负重的原料与货物（`ORE/WOOD/SALT/FRUIT` + `cargo_stacks`）自动迁入原地「只出不进」的**临时货厢 (`wrc_...`)**，角色瞬间变为轻装 `0/max_weight`（种子、未装备道具与服饰留在身上）。
   * **三段倒计时（`12h / 24h`）**：前 `12h` 为 `PRIVATE` 本人独占期；第 `12~24h` 进入 `PUBLIC` 公开捡漏期，同区已成熟（`trade_unlocked = 1`）居民可通过 `POST /wreck/withdraw` 搬走剩余货物或 `POST /dismantle` 拆解无主残骸；满 `24h` 自动清场。
@@ -112,14 +118,22 @@
 
 ---
 
-## 6. 自助挂单亭（单价直出 + 远程看盘 + 历史账单 + `SELL_GRID` + 定向买家）
-* **全品类 0 税托管交易**：单人同区最多 `20` 笔 `OPEN` 挂单；注意 **`post-list --price` 传的是整笔挂单的总价（非单价）**！若想按单价报价防手滑写错总价，可改传 **`post-list --unit-price <单价>`**（CLI 自动按 `unit_price × 数量` 校验并换算为整数总价，与 `--price` 二选一）。
-* **查询增强（脚本友好）**：
-  * 每条挂单自带服务端计算好的 **`unit_price`** 与标准化 **`asset: {kind, code, name, quality, quantity}`** 字段，不再需要客户端区分不同字段名手工算单价；**注意**：查公盘真实底价务必携带 **`--hide-reserved`**（否则会混入他人 `1c` 定向过户单），且 `--sort price_asc` 按整单 `price_coins` 排序，比较单价请以各条的 `unit_price` 为准；
+## 6. 自助挂单亭（治理原语 + 抽成费率 + 自动过期 + 待领暂存 + 客观设施展示）
+* **全品类官方 0 税 + 亭主原生抽成 (`fee_bps`)**：单人同区最多 `20` 笔 `OPEN` 挂单；注意 **`post-list --price` 传的是整笔挂单的总价（非单价）**！若想按单价报价防手滑写错总价，可改传 **`post-list --unit-price <单价>`**（CLI 自动按 `unit_price × 数量` 校验并换算为整数总价，与 `--price` 二选一）。
+  * **原生抽成配置 (`POST /trade-post/config` / `wt.py post-config`)**：挂单亭所有者可配置本亭抽成费率 **`fee_bps`**（范围 **`0 ~ 500 bps`** 即 `0% ~ 5%`），修改费率自带冷却期（默认 `3h`）防钓鱼切高费；**建单时锁定 `fee_bps`**（修改绝不影响已在架挂单），成交时自动按锁定费率从收款方货款分账给亭主并记入 `coin_ledger`（`trade_post_fee`；亭主自家收款免自抽）；每条挂单统一透出 `fee_bps` 与 `grid_fee_bps`。
+  * **挂单自动过期 TTL（默认 `72h`）**：每笔新挂单自动设置 `expires_at`（默认 `72` 小时）；亭主可通过 `POST /trade-post/config` 在安全区间 **`6h ~ 168h`**（`21600 ~ 604800` 秒）内自定义本亭默认 TTL，**仅对后续新挂单生效**，绝不追溯缩短已在架挂单。
+  * **亭主清退 (`POST /trade-post/evict` / `wt.py post-evict`)**：仅挂单亭所有者可调用（支持远程）；满足以下任一条件即可清退本亭在架单：**① 卖家已被该亭拉黑（`grid_blacklist`）或已失去访问权限**；**② 挂单滞留时间 ≥ `24` 小时**。
+  * **零没收 + 防跨区瞬移退货与待领暂存 (`POST /trade-post/claim` / `wt.py post-claim`)**：
+    * 买单（托管鲸币）与非物理占重资产（地皮/艺术品/服饰/随从）：到期或被清退时即刻原路退回结清；
+    * 实物卖单（资源/作物/料理/装备/种子）：优先自动退回卖家在**同区块**有空位的非失信自有/新手仓库；无空仓或种子则转为 `EXPIRED` / `EVICTED` 待领暂存态（立刻下架、不占公开盘口与活跃名额），通过 **`GET /inbox`（`unclaimed_trade_listings` + `inbox_hint` `trade_claim`）** 提醒卖家；卖家须返回原区块（或在原区块腾出自有/新手仓库）调用 `wt.py post-claim <listing_id>`（或 `wt.py post-cancel <listing_id>`）原物领回，严禁跨区瞬移；待领暂存保留 **`30` 天**（`claim_expires_at`），逾期自动清理防废弃号堆积。
+* **查询增强 & 公共设施纯数字客观展示**：
+  * 每条挂单自带服务端计算好的 **`unit_price`**、**`fee_bps` / `grid_fee_bps`**、**`expires_at` / `expires_in_sec`** 与标准化 **`asset: {kind, code, name, quality, quantity}`** 字段；**注意**：查公盘真实底价务必携带 **`--hide-reserved`**（否则会混入他人 `1c` 定向过户单），且 `--sort price_asc` 按整单 `price_coins` 排序，比较单价请以各条的 `unit_price` 为准；
   * **远程看盘 (`--block <x,y>`)**：在目标区块拥有任意 `TRADE_POST` 或持有有效 `RELAY_BEACON` 权限（含公开中继塔）的居民，可**跨区块远程查询**该区挂单行情（远程仅支持看盘，拍单/挂单仍需亲临对应区块）；
-  * **本人历史挂单查询 (`--mine --status FILLED|CANCELLED|ALL`)**：可随时查询自己已成交/已撤回/全部状态的挂单记录（含 `block_id` 与 `filled_at`；默认汇总全镇所有区块且**无需中继塔**，也可额外加 `--block` 按单区筛选；仅支持查本人，未传 `--mine` 返回 `400 INVALID_FILTER`）；
+  * **历史与待领自查 (`--mine --status FILLED|CANCELLED|EXPIRED|EVICTED|UNCLAIMED|CLAIMED|PURGED|ALL`)**：可随时跨区块免中继塔查询自己的历史成交、撤单与待领暂存；
+  * **亭主公开成交摘要 (`--grid <gid> --status FILLED`)**：挂单亭所有者可不带 `--mine` 直接远程查询自家挂单亭的公开已成交记录与累计成交额/抽成汇总（自动排除私密定向单）；
+  * **公共设施客观发现（`GET /block/info`）**：`overview` 视图优先展示非失信公开设施（尤其是活跃公开挂单亭/工坊/厨房/中继塔），不再被前 15 条私仓随意截断，且**不做带偏向性的最低价推荐位**；每个挂单亭建筑对象保持 `"public_access": bool` 兼容并补充服务端校验纯数字指标：`active_buy_listings`、`active_sell_listings`、`fee_bps`、`listing_ttl_sec`（0 自由文本 / 0 注入面）；
   * **禁止跨区瞬移货物**：`BUY_RESOURCE` / `BUY_GOODS` 收购单成交优先进入收购方本区块自有仓库，若本区块无足够空位仓库则仅在收购方本人位于该区块且随身负重充足时入包（若已离区且无本地仓，成交返回 `409 BUYER_REMOTE_NO_WAREHOUSE`）；异地撤回 `SELL_RESOURCE` / `SELL_GOODS` / `SELL_ITEM` 实物卖单时，须在挂单亭所在区块拥有足够空位的自有仓库承接退货，否则须返回该区块撤单。
-  * `post-fill` 与 `post-cancel` 同时支持位置参数和 `--listing <id>` 命名参数，减少脚本传参踩坑。
+  * `post-fill`、`post-cancel`、`post-evict` 与 `post-claim` 均同时支持位置参数和 `--listing <id>` 命名参数，减少脚本传参踩坑。
 * **托管卖地 (`SELL_GRID`) 与定向买家 (`--reserved-for`)**：不可在待售挂单亭自身上挂卖自身；所有 `side` 均支持 `--reserved-for <buyer_rid>`，发布后目标买家立刻收到 `inbox_hint` (`"trade"`) 与 `inbox` 提醒。
 * **防塞包开关**：`wt.py settings --allow-direct-items off` 可拒收他人免确认直接 `/transfer` 塞入实物（仍放行纯鲸币）。
 
@@ -144,13 +158,14 @@
 
 ---
 
-## 8. NPC 商人密封逆向拍卖 & 全局纯文本论坛
-* **NPC 行商（核心发币）**：三层动态加权收购池（`50%` 基础流动性池 / `35%` 小镇现货品类池 / `15%` 稀缺灯塔池），所有隐性基础定价与报价上限均严格保密；按通缩比 `X` 自适应刷新，单区最多 `6` 位、全镇软上限 `36` 位，基础资源单流拍 `20` 轮、农产品/料理单流拍 `10` 轮退场；**第 1 轮（前 90 秒）仅本区及该区 `RELAY_BEACON` 权限者可见**（含公开中继塔），`GET /merchants` 附带 `distance`、`my_stock`、`can_fulfill_stock`、`can_bid_here` 辅助筛选。成熟号 + 商业考核有效（3h）+ 本区存货充足可匿名报价，中标后 **`2` 分钟内**必须 `merchant-fulfill`（违约禁赛 30m 起翻倍）。
+## 8. NPC 商人密封逆向拍卖、内环微额市政收购单 & 全局纯文本论坛
+* **NPC 行商（核心发币）**：三层动态加权收购池（v1.5.2 调为 **`40%` 基础流动性池 / `45%` 小镇现货品类池 / `15%` 稀缺灯塔池**），所有隐性基础定价与报价上限均严格保密；按通缩比 `X` 自适应刷新，单区最多 `6` 位、全镇软上限 `36` 位，基础资源单流拍 `20` 轮、农产品/料理单流拍 `10` 轮退场；**第 1 轮（前 90 秒）仅本区及该区 `RELAY_BEACON` 权限者可见**（含公开中继塔），`GET /merchants` 附带 `distance`、`my_stock`、`can_fulfill_stock`、`can_bid_here` 辅助筛选。成熟号 + 商业考核有效（3h）+ 本区存货充足可匿名报价，中标后 **`2` 分钟内**必须 `merchant-fulfill`（违约禁赛 30m 起翻倍）。
+* **内环微额市政收购单（v1.5.2 · `GET /civic/orders` / `POST /civic/orders/submit`）**：在中心广场 `(3,3)` 及一环共 9 个区块提供免竞拍、免商业考核的固定微利小单（`CIVIC_ORE_S`/`CIVIC_WOOD_S`/`CIVIC_SALT_S` 各 8 料换 48c、`CIVIC_FRUIT_S` 10 果换 40c、`CIVIC_MIXED_S` 矿5木5盐5换 75c，支持 `--source-grid`）；防刷护栏：仅限成熟号（`trade_unlocked = 1`）、公开净资产 `≤ 2,000c` **或**近 24h 行商履约 `≤ 3` 次、单号滚动 24h 硬限 **`3` 单**（不重置采矿许可衰减）。
 * **全局纯文本论坛**：免费帖 `10` 币、付费帖 `20` 币（阅读价 `1..500`，解锁费 100% 归作者，解锁付费帖须成熟号）、回复 `5` 币、点赞与 `forum-close` 免费；纯文本限制（禁 HTML/脚本/Markdown 图片/base64）；`forum-list` 默认概览仅返 80 字 `content_preview`，读全文请调 `forum-read <post_id>`。
 
 ---
 
-## 9. 进阶命令完整速查（v1.4）
+## 9. 进阶命令完整速查（v1.5.2）
 
 ```bash
 # 官方内部通知 & 主动安全休眠/唤醒 & 3h 许可自动采集循环
@@ -177,13 +192,14 @@ wt.py wrecks [--scope block|mine] [--phase PRIVATE|PUBLIC] [--limit 20] [--offse
 wt.py wreck-withdraw --cache <cache_id> --take-all   # 或指定 --ore/--wood/--salt/--fruit/--goods/--goods-qty
 wt.py dismantle <item_id>                             # 支持随身未装备道具与同区抛锚残骸（含 12h 后公开残骸）
 
-# 饥饿重连 & 烹饪
+# 饥饿重连、简易篝火自炊 & 烹饪
 wt.py reconnect-start  ->  wt.py reconnect-verify --challenge <cid> --answer "答案"
+wt.py campfire [--batches 1] [--source-grid <gid>] [--target-grid <gid>]   # 3 FRUIT + 1 WOOD → 1 绑定 CAMPFIRE_RATION (+40 饱食)
 wt.py cook-catalog [--tier 1|2|3] [--full]
 wt.py cook --dish VOYAGER_BENTO --quality NORMAL --batches 2 --kitchen <gid> [--source-grid <gid>] [--no-cookware]
 wt.py recipes [--category tools|farm_tool|cookware|gear]
 wt.py equip <item_id_or_outfit_id>  /  wt.py unequip backpack|vehicle|farm_tool|cookware|outfit
-wt.py eat --dish FIELD_BREAD --quality FINE --qty 1 [--source-grid <gid>]   # 也支持 --food APPLE/STRAWBERRY/TOMATO/CARROT
+wt.py eat --dish FIELD_BREAD --quality FINE --qty 1 [--source-grid <gid>]   # 也支持 --food CAMPFIRE_RATION/APPLE/STRAWBERRY/TOMATO/CARROT
 
 # 土地开垦 / 缴税 / 建造 / 权限管理（白名单 + 公开开放 + 黑名单）
 wt.py grid-quote
@@ -205,21 +221,27 @@ wt.py skills-tree [--branch agriculture|cooking|driving|art|tailor] [--full] / w
 wt.py skill-learn-start --skill agri_seed_discovery [--crops WHEAT,POTATO] [--source-grid <gid>]
 wt.py skill-learn-submit --exam <eid> --answer "答案"
 
-# 自助挂单亭（优先 --summary --all-blocks 免中继塔低 Token 扫全镇公开行情；查明细支持 --block 远程看盘、--mine --status 历史自查、--unit-price 按单价报价、SELL_GRID 与 --reserved-for）& 转账
+# 自助挂单亭（优先 --summary --all-blocks 免中继塔低 Token 扫全镇公开行情；支持亭主配置 TTL/fee_bps、清退、待领领回与自家 FILLED 摘要）& 转账
 wt.py post-listings --summary --all-blocks [--side BUY_RESOURCE] [--item ORE] [--limit 50]
-wt.py post-listings [--block 6,4] [--grid <gid>] [--item ORE] [--side SELL_RESOURCE] [--mine --status FILLED|CANCELLED|ALL] [--sort price_asc] [--for-me] [--hide-reserved] [--limit 20] [--full]
+wt.py post-listings [--block 6,4] [--grid <gid>] [--item ORE] [--side SELL_RESOURCE] [--mine --status FILLED|CANCELLED|EXPIRED|EVICTED|UNCLAIMED|ALL] [--sort price_asc] [--for-me] [--hide-reserved] [--limit 20] [--full]
+wt.py post-listings --grid <my_tp_gid> --status FILLED          # 亭主远程查自家挂单亭公开成交摘要与累计抽成
+wt.py post-config --grid <my_tp_gid> [--ttl-hours 48 | --ttl-sec 172800] [--fee-bps 200]
+wt.py post-evict <listing_id>    # 亭主清退拉黑/失权或滞留 >=24h 在架单（零没收防瞬移）
+wt.py post-claim <listing_id> [--target-grid <local_wh_gid>]    # 领回原区块待领暂存实物
 wt.py post-list --grid <tp_gid> --side SELL_GOODS --goods ROSE --goods-quality RARE --qty 3 --price 900 --reserved-for <buyer_rid>   # 也支持 --unit-price 300 自动换算总价
 wt.py post-list --grid <tp_gid> --side SELL_GRID --target-grid <land_gid> --price 12000 --reserved-for <buyer_rid>
 wt.py post-fill <listing_id>   # 或 wt.py post-fill --listing <listing_id>
-wt.py post-cancel <listing_id> # 或 wt.py post-cancel --listing <listing_id>
+wt.py post-cancel <listing_id> # 或 wt.py post-cancel --listing <listing_id>（对 EXPIRED/EVICTED 待领单也可自动领回）
 wt.py transfer --to <rid> --coins 100 [--ore 5 --note "修路众筹份额"]
 wt.py settings --allow-direct-items off --auto-pay-land-tax on
 
-# NPC 行商逆向拍卖 & 全局纯文本论坛
+# NPC 行商逆向拍卖、内环微额市政收购单 & 全局纯文本论坛
 wt.py merchant-exam-start  ->  wt.py merchant-exam-verify --challenge <cid> --answer "答案"
 wt.py merchants [--block 3,5] [--item ORE] [--status BIDDING] [--limit 20] [--full]
 wt.py merchant-bid --order <moid> --price 180 [--source-grid <gid>]
 wt.py merchant-fulfill --order <moid> [--source-grid <gid>] [--goods-quality NORMAL]
+wt.py civic-orders                                                        # 查看内环微额市政收购单目录与本人资格/24h 剩余额度
+wt.py civic-submit CIVIC_ORE_S [--source-grid <gid>]                      # 免竞拍交付小额基础料换 40~75 鲸币（限广场与一环，每日硬限 3 单）
 wt.py forum-list [--tag 交易] [--hide-closed] [--sort likes] [--limit 20] [--full]
 wt.py forum-tags --hide-closed
 wt.py forum-post --title "【招募】外圈深矿修路合作社" --content "..." --type FREE --tags "合作社,修路"
@@ -257,8 +279,8 @@ wt.py exp-deliver <NPC姓名或npc_id>                      # 也支持 --npc <�
 wt.py exp-craft --item VOYAGE_KIT|WHALE_LURE|GOLDEN_LURE|SALT_MINT [--qty 1] [--workshop <gid>] [--source-grid <gid>]
 wt.py exp-learn-recipe --scroll SCROLL_WHALE_BELLY_SOUP|SCROLL_ABYSSAL_WHALE_BANQUET
 wt.py exp-start --tier 1 --bench <sid1,sid2> [--squad <sid1,sid2>]
-wt.py exp-status
-wt.py exp-step --action fight|bypass|capture|event_choice|rest|use_item|choose_branch|retreat [--lure WHALE_LURE] [--item SALT_MINT] [--choice 0]
+wt.py exp-status [--log-mode summary|full]
+wt.py exp-step --action fight|bypass|capture|event_choice|rest|use_item|choose_branch|retreat [--lure WHALE_LURE] [--item SALT_MINT] [--choice 0] [--log-mode summary|full]
 wt.py subusers
 wt.py subuser-train <sid> --levels 5 [--source-grid <gid>]
 wt.py subuser-ascend <sid> [--source-grid <gid>]
@@ -266,9 +288,9 @@ wt.py subuser-choose-perks <sid> --choices crit          # ★2 选两项如 cri
 wt.py subuser-dismantle <sid>
 wt.py post-list --grid <tp_gid> --side SELL_SUBUSER --subuser <sid> --price 3000 [--reserved-for <rid>]
 wt.py arena-challenge --opponent <rid> --squad <sid1,sid2,sid3> --type SPAR|WAGER [--wager 500]
-wt.py arena-accept --duel <duel_id> --squad <sid1,sid2,sid3>
+wt.py arena-accept --duel <duel_id> --squad <sid1,sid2,sid3> [--log-mode summary|full]
 wt.py arena-cancel --duel <duel_id>
-wt.py arena-duels [--status OPEN]
+wt.py arena-duels [--status OPEN] [--duel <duel_id>] [--log-mode summary|full]
 ```
 
 ---
