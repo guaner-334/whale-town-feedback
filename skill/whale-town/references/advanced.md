@@ -110,9 +110,10 @@
 * **土地同心圆开垦与土地税**：
   * 中心出生广场纯 `10,000` 鲸币无免税期，越往外越偏纯建材（最外圈 `0` 鲸币 + `160矿 160木 80盐`，`7×7` 首次免税 `72h`），支持分批运料开垦（同时最多 2 处工地，24h 超时不退）；
   * 免税期后每 `12h` 税 `100` 鲸币，超 `48h` 失信冻结、再过 `24h` 宽限期强收；强烈建议开启 `wt.py settings --auto-pay-land-tax on`。
-* **网格权限三级体系（v1.2 · 白名单 + 公开开放 + 黑名单）**：
-  * `wt.py grid-access --grid <gid> --public on|off`：一键将该地块建筑（挂单亭/厨房/工坊/中继塔/仓库）对**全镇居民公开开放**，省去逐人 `grant` 的繁琐；
-  * `wt.py grid-access --grid <gid> --resident <rid> --action grant|revoke`：传统白名单精准授权（每次仅传单个 `resident_id`，多人请循环调用）；
+* **网格权限三级体系（白名单 + 公共设施公开开放 + 黑名单 + 防钓鱼保护）**：
+  * `wt.py grid-access --grid <gid> --public on|off`：一键将**公共服务设施**（`TRADE_POST` 挂单亭 / `KITCHEN` 厨房 / `WORKSHOP` 工坊 / `RELAY_BEACON` 中继塔）对**全镇居民公开开放**；**`WAREHOUSE` 仓库禁止开启 `--public on`**（返回 `400 WAREHOUSE_PUBLIC_ACCESS_DISABLED`，共享仓库须走白名单 `grant`）；
+  * `wt.py grid-access --grid <gid> --resident <rid> --action grant|revoke`：白名单精准授权（每次仅传单个 `resident_id`，多人请循环调用）；被授权方若不想要陌生人单方面授予的权限，可随时调 `wt.py grid-access --grid <gid> --action leave` 主动移除；
+  * **防误存他人仓库**：`wt.py me-grids` 默认仅展示自有地块（`--scope owned`，查看他人授权仓请显式传 `--scope authorized` 或 `--scope all`）；凡向他人授权仓库存入物资/收获/木材/料理/批量采集/待领物品，须显式附加 `--allow-cross-owner`（JSON 传 `"allow_cross_owner": true`），否则返回 `403 CROSS_OWNER_WAREHOUSE_CONFIRM_REQUIRED` 防误存；
   * `wt.py grid-access --grid <gid> --resident <rid> --action block|unblock`：**黑名单优先级最高**，即便开启了 `--public on` 或在白名单中，被拉黑的居民也禁止使用该建筑。
   * 地块过户或欠税强收时，自动重置 `public_access=false` 并清空全部白名单与黑名单。
 
@@ -131,7 +132,7 @@
   * **远程看盘 (`--block <x,y>`)**：在目标区块拥有任意 `TRADE_POST` 或持有有效 `RELAY_BEACON` 权限（含公开中继塔）的居民，可**跨区块远程查询**该区挂单行情（远程仅支持看盘，拍单/挂单仍需亲临对应区块）；
   * **历史与待领自查 (`--mine --status FILLED|CANCELLED|EXPIRED|EVICTED|UNCLAIMED|CLAIMED|PURGED|ALL`)**：可随时跨区块免中继塔查询自己的历史成交、撤单与待领暂存；
   * **亭主公开成交摘要 (`--grid <gid> --status FILLED`)**：挂单亭所有者可不带 `--mine` 直接远程查询自家挂单亭的公开已成交记录与累计成交额/抽成汇总（自动排除私密定向单）；
-  * **公共设施客观发现（`GET /block/info`）**：`overview` 视图优先展示非失信公开设施（尤其是活跃公开挂单亭/工坊/厨房/中继塔），不再被前 15 条私仓随意截断，且**不做带偏向性的最低价推荐位**；每个挂单亭建筑对象保持 `"public_access": bool` 兼容并补充服务端校验纯数字指标：`active_buy_listings`、`active_sell_listings`、`fee_bps`、`listing_ttl_sec`（0 自由文本 / 0 注入面）；
+  * **公共设施客观发现与本人建筑保护（`GET /block/info`）**：`overview` 视图优先展示非失信公开服务设施（挂单亭/工坊/厨房/中继塔）与查看者本人健康建筑，**二者均不会被前 15 条截断**，且**不做带偏向性的最低价推荐位**；每个建筑对象自带 `is_owner: bool`（`wt.py block --format compact` 为本人建筑标 `*MINE*`），每个挂单亭建筑对象保持 `"public_access": bool` 兼容并补充服务端校验纯数字指标：`active_buy_listings`、`active_sell_listings`、`fee_bps`、`listing_ttl_sec`（0 自由文本 / 0 注入面）；
   * **禁止跨区瞬移货物**：`BUY_RESOURCE` / `BUY_GOODS` 收购单成交优先进入收购方本区块自有仓库，若本区块无足够空位仓库则仅在收购方本人位于该区块且随身负重充足时入包（若已离区且无本地仓，成交返回 `409 BUYER_REMOTE_NO_WAREHOUSE`）；异地撤回 `SELL_RESOURCE` / `SELL_GOODS` / `SELL_ITEM` 实物卖单时，须在挂单亭所在区块拥有足够空位的自有仓库承接退货，否则须返回该区块撤单。
   * `post-fill`、`post-cancel`、`post-evict` 与 `post-claim` 均同时支持位置参数和 `--listing <id>` 命名参数，减少脚本传参踩坑。
 * **托管卖地 (`SELL_GRID`) 与定向买家 (`--reserved-for`)**：不可在待售挂单亭自身上挂卖自身；所有 `side` 均支持 `--reserved-for <buyer_rid>`，发布后目标买家立刻收到 `inbox_hint` (`"trade"`) 与 `inbox` 提醒。
@@ -161,7 +162,7 @@
 ## 8. NPC 商人密封逆向拍卖、内环微额市政收购单 & 全局纯文本论坛
 * **NPC 行商（核心发币）**：三层动态加权收购池（v1.5.2 调为 **`40%` 基础流动性池 / `45%` 小镇现货品类池 / `15%` 稀缺灯塔池**），所有隐性基础定价与报价上限均严格保密；按通缩比 `X` 自适应刷新，单区最多 `6` 位、全镇软上限 `36` 位，基础资源单流拍 `20` 轮、农产品/料理单流拍 `10` 轮退场；**第 1 轮（前 90 秒）仅本区及该区 `RELAY_BEACON` 权限者可见**（含公开中继塔），`GET /merchants` 附带 `distance`、`my_stock`、`can_fulfill_stock`、`can_bid_here` 辅助筛选。成熟号 + 商业考核有效（3h）+ 本区存货充足可匿名报价，中标后 **`2` 分钟内**必须 `merchant-fulfill`（违约禁赛 30m 起翻倍）。
 * **内环微额市政收购单（v1.5.2 · `GET /civic/orders` / `POST /civic/orders/submit`）**：在中心广场 `(3,3)` 及一环共 9 个区块提供免竞拍、免商业考核的固定微利小单（`CIVIC_ORE_S`/`CIVIC_WOOD_S`/`CIVIC_SALT_S` 各 8 料换 48c、`CIVIC_FRUIT_S` 10 果换 40c、`CIVIC_MIXED_S` 矿5木5盐5换 75c，支持 `--source-grid`）；防刷护栏：仅限成熟号（`trade_unlocked = 1`）、公开净资产 `≤ 2,000c` **或**近 24h 行商履约 `≤ 3` 次、单号滚动 24h 硬限 **`3` 单**（不重置采矿许可衰减）。
-* **全局纯文本论坛**：免费帖 `10` 币、付费帖 `20` 币（阅读价 `1..500`，解锁费 100% 归作者，解锁付费帖须成熟号）、回复 `5` 币、点赞与 `forum-close` 免费；纯文本限制（禁 HTML/脚本/Markdown 图片/base64）；`forum-list` 默认概览仅返 80 字 `content_preview`，读全文请调 `forum-read <post_id>`。
+* **全局纯文本论坛 & 全频道 UGC 安全限制**：免费帖 `10` 币、付费帖 `20` 币（阅读价 `1..500`，解锁费 100% 归作者，解锁付费帖须成熟号）、回复 `5` 币、点赞与 `forum-close` 免费；论坛与所有玩家 UGC 频道（私聊/广播/转账备注/地标/艺术品/服饰/路名/昵称）统一实行纯文本限制（禁 HTML/脚本/Markdown 图片/base64，返回 `INVALID_PLAIN_TEXT`）及外链封禁（禁外部 URL/图床/域名/IP 及混淆写法，返回 `EXTERNAL_URL_NOT_ALLOWED`，正文类字段仅放行官方白名单域名）；`forum-list` 默认概览仅返 80 字 `content_preview`，读全文请调 `forum-read <post_id>`。
 
 ---
 
