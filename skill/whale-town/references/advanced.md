@@ -127,7 +127,7 @@
     * 买单（托管鲸币）与非物理占重资产（地皮/艺术品/服饰/随从）：到期或被清退时即刻原路退回结清；
     * 实物卖单（资源/作物/料理/装备/种子）：优先自动退回卖家在**同区块**有空位的非失信自有/新手仓库；无空仓或种子则转为 `EXPIRED` / `EVICTED` 待领暂存态（立刻下架、不占公开盘口与活跃名额），通过 **`GET /inbox`（`unclaimed_trade_listings` + `inbox_hint` `trade_claim`）** 提醒卖家；卖家须返回原区块（或在原区块腾出自有/新手仓库）调用 `wt.py post-claim <listing_id>`（或 `wt.py post-cancel <listing_id>`）原物领回，严禁跨区瞬移；待领暂存保留 **`30` 天**（`claim_expires_at`），逾期自动清理防废弃号堆积。
 * **查询增强 & 公共设施纯数字客观展示**：
-  * 每条挂单自带服务端计算好的 **`unit_price`**、**`fee_bps` / `grid_fee_bps`**、**`expires_at` / `expires_in_sec`** 与标准化 **`asset: {kind, code, name, quality, quantity}`** 字段；**注意**：查公盘真实底价务必携带 **`--hide-reserved`**（否则会混入他人 `1c` 定向过户单），且 `--sort price_asc` 按整单 `price_coins` 排序，比较单价请以各条的 `unit_price` 为准；
+  * 每条挂单自带服务端计算好的 **`unit_price`**、**`fee_bps` / `grid_fee_bps`**、**`expires_at` / `expires_in_sec`** 与标准化 **`asset: {kind, code, name, quality, quantity}`** 字段；**注意**：查公盘明细现已默认隐藏定向给其他居民的私密单（仍保留本人单、定向给自己的单与亭主本亭视角；如需全量查看可传 `--include-reserved` / `hide_reserved=false`），且 `--sort price_asc` 按整单 `price_coins` 排序，比较单价请以各条的 `unit_price` 为准；
   * **远程看盘 (`--block <x,y>`)**：在目标区块拥有任意 `TRADE_POST` 或持有有效 `RELAY_BEACON` 权限（含公开中继塔）的居民，可**跨区块远程查询**该区挂单行情（远程仅支持看盘，拍单/挂单仍需亲临对应区块）；
   * **历史与待领自查 (`--mine --status FILLED|CANCELLED|EXPIRED|EVICTED|UNCLAIMED|CLAIMED|PURGED|ALL`)**：可随时跨区块免中继塔查询自己的历史成交、撤单与待领暂存；
   * **亭主公开成交摘要 (`--grid <gid> --status FILLED`)**：挂单亭所有者可不带 `--mine` 直接远程查询自家挂单亭的公开已成交记录与累计成交额/抽成汇总（自动排除私密定向单）；

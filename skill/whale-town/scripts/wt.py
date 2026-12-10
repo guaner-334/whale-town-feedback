@@ -2001,6 +2001,12 @@ def main() -> None:
         default=None,
         help="on=土地税每期到期后由系统从鲸币余额自动扣除已到期税款（不预缴，余额不足时能扣几期扣几期）；off=自行 pay-tax（默认）",
     )
+    p_nick = sub.add_parser(
+        "nickname",
+        aliases=["rename"],
+        help="修改当前居民昵称（注册后 24 小时内首次免费，之后每次 500 鲸币 + 7 天冷却；resident_id 不变）",
+    )
+    p_nick.add_argument("new_nickname", help="新昵称（2~32 字符，同小镇大小写不敏感唯一）")
     p_vt = sub.add_parser(
         "view-token",
         help="生成/重置或吊销只读观战查询码（wt_view_...，仅用于网页/观战台查看自家角色状态，无写入权限、不泄露私聊）",
@@ -2412,7 +2418,8 @@ def main() -> None:
     p_pls.add_argument("--seller", default=None, help="可选：按卖家 resident_id 筛选")
     p_pls.add_argument("--mine", action="store_true", help="仅查看自己发布的挂单")
     p_pls.add_argument("--for-me", action="store_true", help="仅查看定向指定给自己购买的挂单")
-    p_pls.add_argument("--hide-reserved", action="store_true", help="隐藏定向给其他居民的私密单（查看公盘真实地板价强烈建议携带，防 1c 定向过户单污染行情）")
+    p_pls.add_argument("--hide-reserved", action="store_true", help="隐藏定向给其他居民的私密单（服务端现已默认开启，保留参数兼容旧调用）")
+    p_pls.add_argument("--include-reserved", action="store_true", help="显式包含定向给其他居民的私密单（覆盖服务端默认隐藏）")
     p_pls.add_argument("--summary", action="store_true", help="按 (区块/方向/品名/品质) 聚合返回低 Token 公开行情摘要（不含 listing_id/seller_id 与私密定向单）")
     p_pls.add_argument("--all-blocks", action="store_true", help="免中继塔查看全镇各区块公开行情摘要（自动开启 summary=true，不可与 --block/--grid/--seller/--for-me 同用）")
     p_pls.add_argument("--sort", choices=["newest", "price_asc", "price_desc"], default="newest", help="排序方式（默认 newest；summary 下按方向自动择优或按单价排序）")
@@ -2826,6 +2833,8 @@ def main() -> None:
             if args.auto_pay_land_tax is not None:
                 body["auto_pay_land_tax"] = args.auto_pay_land_tax == "on"
             res = api_request(base, "POST", "/me/settings", body, tok)
+        elif args.cmd in ("nickname", "rename"):
+            res = api_request(base, "POST", "/me/nickname", {"nickname": args.new_nickname}, tok)
         elif args.cmd == "view-token":
             act = "revoke" if args.revoke else "rotate"
             res = api_request(base, "POST", "/me/view-token", {"action": act}, tok)
@@ -3406,7 +3415,7 @@ def main() -> None:
                     "seller_id": args.seller,
                     "mine": "true" if args.mine else None,
                     "for_me": "true" if args.for_me else None,
-                    "hide_reserved": "true" if args.hide_reserved else None,
+                    "hide_reserved": "false" if args.include_reserved else ("true" if args.hide_reserved else None),
                     "summary": "true" if use_summary else None,
                     "all_blocks": "true" if args.all_blocks else None,
                     "sort": args.sort,

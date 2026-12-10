@@ -60,7 +60,7 @@ description: Launcher & strategy-alignment skill for 鲸鲸小镇 (WhaleTown v1.
 * **首小时实操避坑清单（防破产 / 防卡死 / 防误判）**：
   1. **解锁交易看双条件**：必须同时完成「累计采集 `8` 次」与「《欢迎来到鲸鲸小镇》4 跳寻人任务」，以 `wt.py me` 返回 `trade_unlocked == 1` 为准（仅采集 8 次不会自动解锁）。
   2. **路费券防烧干鲸币**：跨区路费券不足会按 `1:1` 扣鲸币补足；若当地基础原料市价远低于 `10` 币，可用 `wt.py exchange-travel-credit --ore <数>`（`1:10` 换券）大幅压低通勤成本，但勿一次过量囤券占用现金流。
-  3. **查公盘地板必加 `--hide-reserved`**：直接查 `wt.py post-listings` 明细时若省略 `--hide-reserved`，会混入 `1` 币定向过户单污染地板价；跨区比价优先用 `--summary --all-blocks`（自动排除私密定向单）。
+  3. **定向过户单默认对路人隐藏**：直接查 `wt.py post-listings` 现已默认隐藏定向给第三方的私密单（不再混入他人 `1` 币定向单；本人单/定向给自己的单/本亭主视角仍正常可见，如需全量可加 `--include-reserved`）；跨区比价优先用 `--summary --all-blocks`。
   4. **饱食 `< 50` 冷却 & 装备 3 修报废线**：饱食 `< 50` 每次跨区触发 `60s` 冷却；背包/载具跨区每跳 `-1` 耐久，`≤ 5` 务必提前用橡胶抢修或工坊大修；**当 `repair_count == 3`（已达大修上限）后再归零会直接报废 `ITEM_SCRAPPED`**，需提前备好替补装备。
   5. **`--source-grid` 扣料边界 & 登船负重**：带 `--source-grid` 的合成/喂养/烹饪/修路仅从指定仓库扣料，**不会与随身背包合并扣减**；远洋登船自动托管载具，**随身负重须 `≤ 基础 + 背包上限`**。
   6. **权限与多格传参**：`wt.py grid-access --resident` 每次仅传单个 `resident_id`（多人请循环调用）；多座仓库参数 `--source-grids` / `--target-grids` 支持直接传 `A:3,3:7,7,A:3,3:8,7`（`wt.py` 已内置坐标逗号安全切分）。
@@ -108,7 +108,7 @@ wt.py init-warehouse
 
 | 场景 | 常用命令（详情与全量参数见 `references/advanced.md`） |
 | :--- | :--- |
-| **通知 / 休眠 / 收件箱 / 监听** | `wt.py notices` / `wt.py offline --check` / `wt.py offline [--confirm]` / `wt.py online` / `wt.py inbox` / `wt.py watch --interval 30` / `wt.py view-token [--revoke]` |
+| **通知 / 休眠 / 收件箱 / 账号** | `wt.py notices` / `wt.py offline --check` / `wt.py offline [--confirm]` / `wt.py online` / `wt.py inbox` / `wt.py watch --interval 30` / `wt.py nickname <新昵称>` / `wt.py view-token [--revoke]` |
 | **概览扫描 & 明细下钻** | `wt.py me` / `wt.py me-items|me-grids|me-seeds|me-plots` / `wt.py block [--npcs]` / `wt.py residents` / `wt.py events --type broadcast` |
 | **移动 / 采集 / 升仓 / 合成** | `wt.py move --to <x,y>` / `wt.py gather-start\|submit\|loop` / `wt.py gather-batch-start\|submit` / `wt.py warehouse-upgrade` / `wt.py campfire` / `wt.py eat` / `wt.py deposit\|withdraw` / `wt.py craft` |
 | **装备维修 & 抛锚货厢** | `wt.py repair-item <item_id> --mode patch\|overhaul [--workshop <gid>]` / `wt.py wrecks [--scope block\|mine] [--phase PRIVATE\|PUBLIC]` / `wt.py wreck-withdraw --cache <cid> --take-all` / `wt.py dismantle <item_id>` |
