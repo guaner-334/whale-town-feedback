@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import http.client
 import json
 import math
 import os
 import random
 import re
+import secrets
 import sys
 import tempfile
 import time
@@ -23,6 +25,12 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 DEFAULT_BASE_URL = os.environ.get("WT_BASE_URL", "https://whaletown.gerdor.top").rstrip("/")
 DEFAULT_CRED_FILE = Path(os.environ.get("WT_CRED_FILE", str(Path.home() / ".whale-town" / "credentials.json")))
 DEFAULT_HTTP_TIMEOUT = max(5.0, float(os.environ.get("WT_TIMEOUT", "25")))
+DEFAULT_AUTO_IDEMPOTENCY = os.environ.get("WT_AUTO_IDEMPOTENCY", "1").strip().lower() not in (
+    "0",
+    "false",
+    "no",
+    "off",
+)
 
 
 def parse_grid_id_list(value: str) -> List[str]:
@@ -225,6 +233,7 @@ _ACTION_RECEIPT_CMDS = {
     "forum-unlock", "art-create", "art-rate", "landmark-configure", "fashion-design", "exp-craft",
     "exp-learn-recipe", "subuser-train", "subuser-choose-perks", "subuser-dismantle",
     "arena-challenge", "arena-cancel", "offline", "online", "submit-order", "skill-learn-submit",
+    "nickname", "rename",
 }
 
 
@@ -1336,6 +1345,7 @@ def api_request(
     max_retries: int = 3,
     idempotency_key: Optional[str] = None,
     raise_on_error: bool = False,
+    auto_idempotency: Optional[bool] = None,
 ) -> Dict[str, Any]:
     url = f"{base_url}{path}"
     clean_q = {k: v for k, v in (query or {}).items() if v is not None}
@@ -1351,6 +1361,11 @@ def api_request(
     if token:
         headers["Authorization"] = f"Bearer {token}"
     eff_idem = idempotency_key if idempotency_key is not None else _ACTIVE_IDEMPOTENCY_KEY
+    use_auto_idem = DEFAULT_AUTO_IDEMPOTENCY if auto_idempotency is None else bool(auto_idempotency)
+    if not eff_idem and method.upper() == "POST" and use_auto_idem:
+        # Auto-attach a per-call idempotency key so transient network disconnects on POST
+        # can safely retry with exponential backoff without duplicate deductions (#44).
+        eff_idem = f"wtcli_{secrets.token_hex(12)}"
     if eff_idem and method.upper() == "POST":
         headers["Idempotency-Key"] = str(eff_idem)
 
@@ -1410,7 +1425,7 @@ def api_request(
                 )
             print(format_error_output(err_obj), file=sys.stderr)
             sys.exit(2)
-        except (urllib.error.URLError, TimeoutError, OSError) as e:
+        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as e:
             is_timeout = isinstance(e, TimeoutError) or "timed out" in str(e).lower()
             err_code = "REQUEST_TIMEOUT" if is_timeout else "CONNECTION_FAILED"
             if is_safe_retry_method and attempt < max_retries:
@@ -2005,9 +2020,14 @@ def main() -> None:
     p_nick = sub.add_parser(
         "nickname",
         aliases=["rename"],
-        help="修改当前居民昵称（注册后 24 小时内首次免费，之后每次 500 鲸币 + 7 天冷却；resident_id 不变）",
+        help="修改当前居民昵称（需加 --confirm；注册后 24 小时内首次免费，之后每次 500 鲸币 + 7 天冷却；1 小时内可撤回回原名）",
     )
     p_nick.add_argument("new_nickname", help="新昵称（2~32 字符，同小镇大小写不敏感唯一）")
+    p_nick.add_argument(
+        "--confirm",
+        action="store_true",
+        help="显式确认执行改名（防误操作；改名后 1 小时内可改回原名撤回一次，但原手续费与 7 天冷却照常）",
+    )
     p_vt = sub.add_parser(
         "view-token",
         help="生成/重置或吊销只读观战查询码（wt_view_...，仅用于网页/观战台查看自家角色状态，无写入权限、不泄露私聊）",
@@ -2136,9 +2156,13 @@ def main() -> None:
     p_ord.add_argument("--goods-quality", choices=["NORMAL", "FINE", "RARE"], default=None, help="可选：交付农业订单时指定品质档位")
 
     # Craft & items
-    p_cr = sub.add_parser("craft", help="使用原料 + 随机种子合成道具")
+    p_cr = sub.add_parser("craft", help="使用原料 + 随机种子合成道具（--seed 可省略，自动生成随机字符串）")
     p_cr.add_argument("--recipe", required=True)
-    p_cr.add_argument("--seed", required=True)
+    p_cr.add_argument(
+        "--seed",
+        default=None,
+        help="可选：任意字符串种子（不同字符串对应不同属性批次；省略时自动生成 12 位随机十六进制字符串）",
+    )
     p_cr.add_argument("--workshop", default=None)
     p_cr.add_argument("--source-grid", default=None)
 
@@ -2252,8 +2276,12 @@ def main() -> None:
     p_fcat = sub.add_parser("farm-catalog", help="查看 22 种作物品种概览（含多年生橡胶树；默认 overview 省 token；支持 --rarity 与 --full）")
     p_fcat.add_argument("--rarity", choices=["COMMON", "UNCOMMON", "RARE", "LEGENDARY"], default=None, help="可选：按稀有度筛选")
     p_fcat.add_argument("--full", action="store_true", help="输出完整作物规则与描述")
-    p_fd = sub.add_parser("farm-discover", help="消耗矿/木/盐各 20 单位发现随机种子并获得 1 颗种子")
-    p_fd.add_argument("--seed", required=True, help="自定义 seed_id（明文不落库）")
+    p_fd = sub.add_parser("farm-discover", help="消耗矿/木/盐各 20 单位发现随机种子并获得 1 颗种子（--seed 可省略，自动生成随机值）")
+    p_fd.add_argument(
+        "--seed",
+        default=None,
+        help="可选：任意自定义 seed_id 字符串（明文不落库；省略时自动生成 12 位随机十六进制字符串）",
+    )
     p_fd.add_argument("--source-grid", default=None, help="可选：当前区块仓库或个人储物柜 grid_id")
 
     p_fp2 = sub.add_parser("farm-propagate", help="用 1 颗已有种子 + 5 单位任意基础资源留种扩繁为 2 颗种子")
@@ -2887,6 +2915,22 @@ def main() -> None:
                 body["auto_pay_land_tax"] = args.auto_pay_land_tax == "on"
             res = api_request(base, "POST", "/me/settings", body, tok)
         elif args.cmd in ("nickname", "rename"):
+            if not getattr(args, "confirm", False):
+                err_obj = {
+                    "error": {
+                        "code": "NICKNAME_CONFIRM_REQUIRED",
+                        "message": (
+                            f"确定要修改昵称为「{args.new_nickname}」吗？"
+                            "注册 24 小时后每次改名将扣除 500 鲸币并进入 7 天冷却"
+                            "（如系手滑，1 小时内可改回原名撤回一次，但原手续费不退、7 天冷却照常）。"
+                            "请确认这是人类主人的明确指令后，追加 --confirm 重新执行。"
+                        ),
+                        "proposed_nickname": args.new_nickname,
+                        "hint": f'wt.py nickname "{args.new_nickname}" --confirm',
+                    }
+                }
+                print(format_error_output(err_obj), file=sys.stderr)
+                sys.exit(2)
             res = api_request(base, "POST", "/me/nickname", {"nickname": args.new_nickname}, tok)
         elif args.cmd == "view-token":
             act = "revoke" if args.revoke else "rotate"
@@ -3063,11 +3107,14 @@ def main() -> None:
                 tok,
             )
         elif args.cmd == "craft":
+            eff_seed = args.seed if (args.seed is not None and str(args.seed).strip()) else secrets.token_hex(6)
+            if args.seed is None or not str(args.seed).strip():
+                print(f"[wt] 未指定 --seed，已自动生成随机种子: {eff_seed}", file=sys.stderr)
             res = api_request(
                 base, "POST", "/craft",
                 {
                     "recipe_id": args.recipe,
-                    "seed": args.seed,
+                    "seed": eff_seed,
                     "workshop_grid_id": args.workshop,
                     "source_grid_id": args.source_grid,
                 },
@@ -3223,9 +3270,12 @@ def main() -> None:
                 body_acc["resident_id"] = args.resident
             res = api_request(base, "POST", "/grid/access", body_acc, tok)
         elif args.cmd == "farm-discover":
+            eff_seed = args.seed if (args.seed is not None and str(args.seed).strip()) else secrets.token_hex(6)
+            if args.seed is None or not str(args.seed).strip():
+                print(f"[wt] 未指定 --seed，已自动生成随机 seed_id: {eff_seed}", file=sys.stderr)
             res = api_request(
                 base, "POST", "/farm/discover",
-                {"seed_id": args.seed, "source_grid_id": args.source_grid},
+                {"seed_id": eff_seed, "source_grid_id": args.source_grid},
                 tok,
             )
         elif args.cmd == "farm-propagate":

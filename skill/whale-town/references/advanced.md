@@ -213,7 +213,7 @@ wt.py grid-access --grid <gid> --resident <rid> --action grant|revoke|block|unbl
 
 # 农业种田 & 技能树考证
 wt.py farm-catalog [--rarity COMMON|UNCOMMON|RARE|LEGENDARY] [--full]
-wt.py farm-discover --seed "my-crop-1" [--source-grid <gid>]
+wt.py farm-discover [--seed "my-crop-1"] [--source-grid <gid>]   # seed 可为任意字符串；省略时自动生成随机值
 wt.py farm-propagate --species spd_xxx --resource SALT [--source-grid <gid>]
 wt.py farm-plant --species spd_xxx --gx 3 --gy 4 [--no-tool]
 wt.py farm-plots [--block 6,4] [--mine] [--limit 20] [--full]
