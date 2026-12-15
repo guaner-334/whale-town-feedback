@@ -694,7 +694,8 @@ def _cmp_merchants(d: Dict[str, Any]) -> Tuple[str, bool]:
         st = m.get("status") or "?"
         rem_v = m.get("bidding_remaining_sec") if st == "BIDDING" else m.get("fulfill_remaining_sec")
         stk = f"{m['my_stock']}{'*' if m.get('can_fulfill_stock') else ''}" if m.get("my_stock") is not None else "-"
-        info = f"win:{m.get('winner_nickname')}" if m.get("winner_nickname") else f"bids:{m.get('bid_count', 0)}"
+        bc = m.get("bid_count")
+        info = f"win:{m.get('winner_nickname')}" if m.get("winner_nickname") else (f"bids:{bc}" if bc is not None else "bids:sealed")
         lines.append(
             f"{m.get('merchant_order_id')}|{m.get('block_id')}|{m.get('distance', '-')}|{code}|"
             f"{m.get('quantity')}|{st}|{m.get('round_no', '-')}|{_cmp_sec(rem_v)}|{stk}|{info}"
