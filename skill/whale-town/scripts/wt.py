@@ -68,6 +68,9 @@ def _inbox_fingerprint(payload: Dict[str, Any]) -> str:
         ],
         "reserved_trade_listings": [item.get("id") for item in (payload.get("reserved_trade_listings") or [])],
         "unclaimed_trade_listings": [item.get("id") for item in (payload.get("unclaimed_trade_listings") or [])],
+        "unclaimed_trade_deliveries": [
+            (item.get("id"), item.get("quantity")) for item in (payload.get("unclaimed_trade_deliveries") or [])
+        ],
         "pending_merchant_deliveries": [item.get("id") for item in (payload.get("pending_merchant_deliveries") or [])],
         "new_transfers": [item.get("id") for item in (payload.get("new_transfers") or [])],
         "new_forum_replies": [item.get("id") for item in (payload.get("new_forum_replies") or [])],
@@ -117,6 +120,7 @@ def fetch_inbox_snapshot(
         or (data.get("pending_replies") or [])
         or (data.get("reserved_trade_listings") or [])
         or (data.get("unclaimed_trade_listings") or [])
+        or (data.get("unclaimed_trade_deliveries") or [])
         or (data.get("pending_merchant_deliveries") or [])
         or (data.get("new_transfers") or [])
         or (data.get("new_forum_replies") or [])
@@ -678,6 +682,25 @@ def _cmp_post_listings(d: Dict[str, Any]) -> Tuple[str, bool]:
     return "\n".join(lines), False
 
 
+def _cmp_post_deliveries(d: Dict[str, Any]) -> Tuple[str, bool]:
+    items = d.get("items") or []
+    summ = d.get("summary") or {}
+    total = (d.get("pagination") or {}).get("total", len(items))
+    lines = [
+        f"# post-deliveries {summ.get('status_filter') or 'PENDING'} "
+        f"pending_qty={summ.get('pending_total_qty', 0)}/{summ.get('max_pending_qty', 2000)} ({len(items)}/{total})",
+        "ID|BLK|GRID|ITEM|QTY|ST|EXP",
+    ]
+    for it in items:
+        q_sfx = _cmp_q_sfx(it.get("asset_quality"))
+        exp_s = _cmp_sec(it.get("expires_in_sec")) if it.get("status") == "PENDING" else "-"
+        lines.append(
+            f"{it.get('delivery_id')}|{it.get('block_id')}|{it.get('grid_id')}|"
+            f"{it.get('asset_code')}{q_sfx}|{it.get('quantity', 0)}|{it.get('status')}|{exp_s}"
+        )
+    return "\n".join(lines), False
+
+
 def _cmp_merchants(d: Dict[str, Any]) -> Tuple[str, bool]:
     items = d.get("items") or d.get("merchants") or []
     summ = d.get("summary") or {}
@@ -800,11 +823,13 @@ def _cmp_plots(d: Dict[str, Any], cmd: str) -> Tuple[str, bool]:
 def _cmp_inbox(d: Dict[str, Any]) -> Tuple[str, bool]:
     cnt = d.get("counts") or {}
     unclaimed = d.get("unclaimed_trade_listings") or []
+    deliveries = d.get("unclaimed_trade_deliveries") or []
     unclaimed_part = f" unclaimed={cnt.get('unclaimed_trade_listings', len(unclaimed))}" if (unclaimed or cnt.get("unclaimed_trade_listings")) else ""
+    dlv_part = f" deliveries={cnt.get('unclaimed_trade_deliveries', len(deliveries))}" if (deliveries or cnt.get("unclaimed_trade_deliveries")) else ""
     lines = [
         f"# inbox peek={d.get('peek')} dms={cnt.get('unread_dms', len(d.get('unread_dms') or []))} "
         f"pending={cnt.get('pending_replies', len(d.get('pending_replies') or []))} "
-        f"rsv={cnt.get('reserved_trade_listings', len(d.get('reserved_trade_listings') or []))}{unclaimed_part} "
+        f"rsv={cnt.get('reserved_trade_listings', len(d.get('reserved_trade_listings') or []))}{unclaimed_part}{dlv_part} "
         f"mrc={cnt.get('pending_merchant_deliveries', len(d.get('pending_merchant_deliveries') or []))} "
         f"tx={cnt.get('new_transfers', len(d.get('new_transfers') or []))} "
         f"forum={cnt.get('new_forum_replies', len(d.get('new_forum_replies') or []))}"
@@ -815,6 +840,15 @@ def _cmp_inbox(d: Dict[str, Any]) -> Tuple[str, bool]:
         lines.append("[P0 MERCHANT_DELIVERIES]")
         for m in mrcs:
             lines.append("  " + json.dumps(_cmp_strip_empty(m), ensure_ascii=False, separators=(",", ":")))
+    if deliveries:
+        lines.append("[TRADE_DELIVERIES · post-claim领取]")
+        for dlv in deliveries:
+            did = dlv.get("delivery_id") or dlv.get("id")
+            lines.append(
+                f"  {did} @({dlv.get('block_id')}) {dlv.get('grid_id')} "
+                f"{dlv.get('asset_code')}{_cmp_q_sfx(dlv.get('asset_quality'))}×{dlv.get('quantity', 0)} "
+                f"exp:{_cmp_sec(dlv.get('expires_in_sec'))}"
+            )
     if unclaimed:
         lines.append("[UNCLAIMED_TRADE]")
         for u in unclaimed:
@@ -1063,6 +1097,8 @@ def format_compact_output(
         body, truncated = _cmp_block(payload, is_full)
     elif cmd == "post-listings":
         body, truncated = _cmp_post_listings(payload)
+    elif cmd == "post-deliveries":
+        body, truncated = _cmp_post_deliveries(payload)
     elif cmd == "merchants":
         body, truncated = _cmp_merchants(payload)
     elif cmd == "civic-orders":
@@ -2512,6 +2548,9 @@ def main() -> None:
     p_pl.add_argument("--outfit", default=None, help="SELL_OUTFIT 必填：要挂卖的自有未穿戴服饰 outfit_id")
     p_pl.add_argument("--subuser", default=None, help="SELL_SUBUSER 必填：要挂卖的非绑定已过冷却随从 subuser_id")
     p_pl.add_argument("--reserved-for", default=None, help="可选定向买家 resident_id（填写后仅该居民可拍下成交）")
+    p_pl.add_argument("--no-partial", action="store_true", help="关闭部分成交（SELL/BUY 标品默认允许按需拆量部分成交）")
+    p_pl.add_argument("--min-fill", type=int, default=1, help="可选：部分成交单次最小数量（默认 1）")
+    p_pl.add_argument("--source-grid", default=None, help="可选（SELL_RESOURCE/SELL_GOODS/SWAP）：直接从当前区块有权限仓库扣货上架")
     p_pl.add_argument("--price", type=int, default=None, help="整笔挂单的总价（鲸币，非单价；与 --unit-price 二选一）")
     p_pl.add_argument(
         "--unit-price",
@@ -2548,9 +2587,12 @@ def main() -> None:
     p_pls.add_argument("--limit", type=int, default=None, help="分页上限（明细默认 20 上限 100；--summary 默认 50 上限 200）")
     p_pls.add_argument("--offset", type=int, default=0, help="分页偏移量（默认 0）")
     p_pls.add_argument("--full", action="store_true", help="输出完整字段（默认 detail=overview 省 token）")
-    p_pf = sub.add_parser("post-fill", help="成交挂单亭挂单（支持位置参数或 --listing）")
+    p_pf = sub.add_parser("post-fill", help="成交挂单亭挂单（支持 --qty 部分成交与 --warehouse-grid 仓库直连）")
     p_pf.add_argument("listing_id", nargs="?", default=None, help="挂单 listing_id（也支持 --listing）")
     p_pf.add_argument("--listing", dest="listing_opt", default=None, help="挂单 listing_id（位置参数的可选命名别名）")
+    p_pf.add_argument("--qty", type=int, default=None, help="可选（SELL/BUY 标品支持）：部分成交数量；省略默认整单成交")
+    p_pf.add_argument("--warehouse-grid", default=None, help="可选：在当前区块直接入库（拍 SELL）或从库出货（填 BUY）")
+    p_pf.add_argument("--allow-cross-owner", action="store_true", help="显式确认将拍下货物直接存入他人授权仓库")
     p_pc = sub.add_parser("post-cancel", help="撤回自己的挂单（支持位置参数或 --listing；对 EXPIRED/EVICTED 待领单也可自动领回）")
     p_pc.add_argument("listing_id", nargs="?", default=None, help="挂单 listing_id（也支持 --listing）")
     p_pc.add_argument("--listing", dest="listing_opt", default=None, help="挂单 listing_id（位置参数的可选命名别名）")
@@ -2569,9 +2611,17 @@ def main() -> None:
     p_pev.add_argument("listing_id", nargs="?", default=None, help="要清退的 listing_id（也支持 --listing）")
     p_pev.add_argument("--listing", dest="listing_opt", default=None, help="要清退的 listing_id（位置参数的可选命名别名）")
 
-    p_pclm = sub.add_parser("post-claim", help="领回自己的 EXPIRED/EVICTED 待领暂存实物挂单（须身处原区块或在原区块有空仓，防跨区瞬移）")
-    p_pclm.add_argument("listing_id", nargs="?", default=None, help="待领挂单 listing_id（也支持 --listing）")
-    p_pclm.add_argument("--listing", dest="listing_opt", default=None, help="待领挂单 listing_id（位置参数的可选命名别名）")
+    p_pdlv = sub.add_parser("post-deliveries", help="跨区查看自己的挂单亭成交待领暂存区（BUY_*/SWAP 成交暂存，免中继塔）")
+    p_pdlv.add_argument("--status", choices=["PENDING", "CLAIMED", "PURGED", "ALL"], default="PENDING", help="状态筛选（默认 PENDING）")
+    p_pdlv.add_argument("--block", default=None, help="可选：按区块筛选")
+    p_pdlv.add_argument("--limit", type=int, default=50, help="分页上限（默认 50）")
+    p_pdlv.add_argument("--offset", type=int, default=0, help="分页偏移")
+
+    p_pclm = sub.add_parser("post-claim", help="领回待领挂单（lst_xxx）或成交暂存（dlv_xxx，支持 --qty 分批领取与 --target-grid 直接入仓）")
+    p_pclm.add_argument("listing_id", nargs="?", default=None, help="待领 listing_id 或 delivery_id（dlv_xxx）")
+    p_pclm.add_argument("--listing", dest="listing_opt", default=None, help="待领 listing_id（位置参数别名）")
+    p_pclm.add_argument("--delivery", dest="delivery_opt", default=None, help="待领成交暂存 delivery_id（dlv_xxx）")
+    p_pclm.add_argument("--qty", type=int, default=None, help="可选（仅领取 dlv_xxx 时生效）：分批领取数量")
     p_pclm.add_argument("--target-grid", default=None, help="可选：直接领回原区块内指定有权限仓库 grid_id")
     p_pclm.add_argument("--allow-cross-owner", action="store_true", help="显式确认将待领物品领回他人授权仓库")
 
@@ -3645,6 +3695,9 @@ def main() -> None:
                     "want_code": args.want_code,
                     "want_quality": args.want_quality,
                     "want_quantity": args.want_qty,
+                    "allow_partial": not bool(getattr(args, "no_partial", False)),
+                    "min_fill_qty": int(getattr(args, "min_fill", 1) or 1),
+                    "source_grid_id": getattr(args, "source_grid", None),
                     "price_coins": price_coins,
                 },
                 tok,
@@ -3686,7 +3739,14 @@ def main() -> None:
             lid = args.listing_opt if args.listing_opt is not None else args.listing_id
             if not lid:
                 parser.error("post-fill 需要提供 listing_id，例如: wt.py post-fill <listing_id> 或 --listing <listing_id>")
-            res = api_request(base, "POST", "/trade-post/fill", {"listing_id": lid}, tok)
+            body_fill: Dict[str, Any] = {"listing_id": lid}
+            if args.qty is not None:
+                body_fill["quantity"] = args.qty
+            if args.warehouse_grid:
+                body_fill["warehouse_grid_id"] = args.warehouse_grid
+            if getattr(args, "allow_cross_owner", False):
+                body_fill["allow_cross_owner"] = True
+            res = api_request(base, "POST", "/trade-post/fill", body_fill, tok)
         elif args.cmd == "post-cancel":
             lid = args.listing_opt if args.listing_opt is not None else args.listing_id
             if not lid:
@@ -3709,11 +3769,26 @@ def main() -> None:
             if not lid:
                 parser.error("post-evict 需要提供 listing_id，例如: wt.py post-evict <listing_id> 或 --listing <listing_id>")
             res = api_request(base, "POST", "/trade-post/evict", {"listing_id": lid}, tok)
+        elif args.cmd == "post-deliveries":
+            res = api_request(
+                base,
+                "GET",
+                "/trade-post/deliveries",
+                token=tok,
+                query={"status": args.status, "block_id": args.block, "limit": args.limit, "offset": args.offset},
+            )
         elif args.cmd == "post-claim":
+            dlv_id = getattr(args, "delivery_opt", None)
             lid = args.listing_opt if args.listing_opt is not None else args.listing_id
-            if not lid:
-                parser.error("post-claim 需要提供 listing_id，例如: wt.py post-claim <listing_id> 或 --listing <listing_id>")
-            body_clm: Dict[str, Any] = {"listing_id": lid}
+            if not dlv_id and not lid:
+                parser.error("post-claim 需要提供 listing_id 或 delivery_id，例如: wt.py post-claim <lst_xxx|dlv_xxx>")
+            body_clm: Dict[str, Any] = {}
+            if dlv_id:
+                body_clm["delivery_id"] = dlv_id
+            elif lid:
+                body_clm["listing_id"] = lid
+            if getattr(args, "qty", None) is not None:
+                body_clm["quantity"] = args.qty
             if args.target_grid:
                 body_clm["target_grid_id"] = args.target_grid
             if getattr(args, "allow_cross_owner", False):

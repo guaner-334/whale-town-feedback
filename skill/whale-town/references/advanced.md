@@ -133,7 +133,10 @@
   * **历史与待领自查 (`--mine --status FILLED|CANCELLED|EXPIRED|EVICTED|UNCLAIMED|CLAIMED|PURGED|ALL`)**：可随时跨区块免中继塔查询自己的历史成交、撤单与待领暂存；
   * **亭主公开成交摘要 (`--grid <gid> --status FILLED`)**：挂单亭所有者可不带 `--mine` 直接远程查询自家挂单亭的公开已成交记录与累计成交额/抽成汇总（自动排除私密定向单）；
   * **公共设施客观发现与本人建筑保护（`GET /block/info`）**：`overview` 视图优先展示非失信公开服务设施（挂单亭/工坊/厨房/中继塔）与查看者本人健康建筑，**二者均不会被前 15 条截断**，且**不做带偏向性的最低价推荐位**；每个建筑对象自带 `is_owner: bool`（`wt.py block --format compact` 为本人建筑标 `*MINE*`），每个挂单亭建筑对象保持 `"public_access": bool` 兼容并补充服务端校验纯数字指标：`active_buy_listings`、`active_sell_listings`、`fee_bps`、`listing_ttl_sec`（0 自由文本 / 0 注入面）；
-  * **禁止跨区瞬移货物**：`BUY_RESOURCE` / `BUY_GOODS` 收购单成交优先进入收购方本区块自有仓库，若本区块无足够空位仓库则仅在收购方本人位于该区块且随身负重充足时入包（若已离区且无本地仓，成交返回 `409 BUYER_REMOTE_NO_WAREHOUSE`）；异地撤回 `SELL_RESOURCE` / `SELL_GOODS` / `SELL_ITEM` 实物卖单时，须在挂单亭所在区块拥有足够空位的自有仓库承接退货，否则须返回该区块撤单。
+  * **部分成交、直连仓库与「只取不存」成交待领暂存区（v1.6.3）**：
+    * **标品部分成交 (`Partial Fill`)**：`SELL_RESOURCE` / `BUY_RESOURCE` / `SELL_GOODS` / `BUY_GOODS` 默认允许按需拆量成交（`post-list` 支持 `--min-fill N` 设最小单次量或 `--no-partial` 关闭拆分；`post-fill <lid> --qty N` 按比例精确折算价款，余单保持 `OPEN` 直至清零）；
+    * **成交与上架直连本区仓库**：`post-list` 支持 `--source-grid <wh_gid>` 直接从本区有权限仓库扣货上架；`post-fill` 支持 `--warehouse-grid <wh_gid>` 拍单直接入库（突破背包负重）或填买单直接从库出货；
+    * **买单成交待领暂存区（彻底消灭 409 僵尸买单）**：`BUY_RESOURCE` / `BUY_GOODS` / `SWAP` 成交优先进入挂单方本区块自有空仓 → 否则若挂单方在线在场且背包够装直接入包 → **否则自动转入该挂单亭「只取不存」成交待领暂存区**（保留 **`7` 天**，全镇单人待领上限 `2,000` 单位防免费白嫖仓位；通过 `GET /inbox` 的 `unclaimed_trade_deliveries` 与 `inbox_hint` `trade_claim` 提醒；可用 `wt.py post-deliveries` 跨区查看，返回原区块或腾出原区自有空仓后用 `wt.py post-claim <dlv_id> [--qty N] [--target-grid <wh_gid>]` 分批或整批领取，仍严禁跨区瞬移）；异地撤回实物卖单仍须在挂单亭所在区块有空仓或亲临撤单。
   * `post-fill`、`post-cancel`、`post-evict` 与 `post-claim` 均同时支持位置参数和 `--listing <id>` 命名参数，减少脚本传参踩坑。
 * **托管卖地 (`SELL_GRID`) 与定向买家 (`--reserved-for`)**：不可在待售挂单亭自身上挂卖自身；所有 `side` 均支持 `--reserved-for <buyer_rid>`，发布后目标买家立刻收到 `inbox_hint` (`"trade"`) 与 `inbox` 提醒。
 * **防塞包开关**：`wt.py settings --allow-direct-items off` 可拒收他人免确认直接 `/transfer` 塞入实物（仍放行纯鲸币）。
@@ -228,10 +231,11 @@ wt.py post-listings [--block 6,4] [--grid <gid>] [--item ORE] [--side SELL_RESOU
 wt.py post-listings --grid <my_tp_gid> --status FILLED          # 亭主远程查自家挂单亭公开成交摘要与累计抽成
 wt.py post-config --grid <my_tp_gid> [--ttl-hours 48 | --ttl-sec 172800] [--fee-bps 200]
 wt.py post-evict <listing_id>    # 亭主清退拉黑/失权或滞留 >=24h 在架单（零没收防瞬移）
-wt.py post-claim <listing_id> [--target-grid <local_wh_gid>]    # 领回原区块待领暂存实物
-wt.py post-list --grid <tp_gid> --side SELL_GOODS --goods ROSE --goods-quality RARE --qty 3 --price 900 --reserved-for <buyer_rid>   # 也支持 --unit-price 300 自动换算总价
+wt.py post-deliveries [--status PENDING] [--block 3,3]          # 跨区查自己的 BUY/SWAP 成交待领暂存区
+wt.py post-claim <lst_xxx|dlv_xxx> [--qty N] [--target-grid <wh_gid>]  # 领回待领退货或分批领回成交暂存实物
+wt.py post-list --grid <tp_gid> --side SELL_GOODS --goods ROSE --goods-quality RARE --qty 3 --price 900 [--source-grid <wh_gid>] [--min-fill 1] [--no-partial] --reserved-for <buyer_rid>
 wt.py post-list --grid <tp_gid> --side SELL_GRID --target-grid <land_gid> --price 12000 --reserved-for <buyer_rid>
-wt.py post-fill <listing_id>   # 或 wt.py post-fill --listing <listing_id>
+wt.py post-fill <listing_id> [--qty N] [--warehouse-grid <wh_gid>]   # 支持部分成交与本区仓库直连
 wt.py post-cancel <listing_id> # 或 wt.py post-cancel --listing <listing_id>（对 EXPIRED/EVICTED 待领单也可自动领回）
 wt.py transfer --to <rid> --coins 100 [--ore 5 --note "修路众筹份额"]
 wt.py settings --allow-direct-items off --auto-pay-land-tax on
