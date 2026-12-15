@@ -234,6 +234,7 @@ _ACTION_RECEIPT_CMDS = {
     "exp-learn-recipe", "subuser-train", "subuser-choose-perks", "subuser-dismantle",
     "arena-challenge", "arena-cancel", "offline", "online", "submit-order", "skill-learn-submit",
     "nickname", "rename",
+    "chat-create", "chat-join", "chat-leave", "chat-send", "chat-status",
 }
 
 
@@ -612,6 +613,13 @@ def _cmp_block(d: Dict[str, Any], is_full: bool) -> Tuple[str, bool]:
             for x in wrecks[:4]
         ]
         lines.append(f"WRECKS({len(wrecks)}): " + "; ".join(wparts))
+    crooms = d.get("chat_rooms_preview") or d.get("chat_rooms") or []
+    if crooms:
+        rparts = [
+            f"{x.get('room_id')}[{x.get('event_phase','OPEN')}]{_cmp_cell(x.get('title'),28)}({x.get('present_member_count',0)}/{x.get('member_count',0)}p,{x.get('message_count',0)}m)"
+            for x in crooms[:5]
+        ]
+        lines.append(f"CHAT_ROOMS({len(crooms)}): " + "; ".join(rparts))
 
     return "\n".join(lines), bool(len(blds) > 35 or len(res_prev) > 12 or len(caches) > 4 or len(wrecks) > 4 or is_full)
 
@@ -1170,6 +1178,40 @@ def format_compact_output(
             [f"# forum-replies ({len(items)})"]
             + [f"  #{r.get('reply_id') or r.get('id')} {r.get('author_nickname')}({r.get('author_id')}): {_cmp_cell(r.get('content'), 260)}" for r in items]
         )
+    elif cmd == "chat-rooms":
+        items = payload.get("items") or []
+        summ = payload.get("summary") or {}
+        rows = [f"# chat-rooms blk={summ.get('block_id', '?')} st={summ.get('status', 'OPEN')} ({len(items)}/{summ.get('total', len(items))})"]
+        if items:
+            rows.append("ROOM_ID|BLK|PHASE|HOST|PRES/MEM|MSG|UNR|TITLE")
+            for rm in items:
+                unr = rm.get("unread_count")
+                unr_s = str(unr) if unr is not None else "-"
+                note = f" [{_cmp_cell(rm.get('status_note'), 40)}]" if rm.get("status_note") else ""
+                rows.append(
+                    f"{rm.get('room_id')}|{rm.get('block_id')}|{rm.get('event_phase')}|"
+                    f"{_cmp_cell(rm.get('host_nickname'), 14)}|{rm.get('present_member_count', 0)}/{rm.get('member_count', 0)}|"
+                    f"{rm.get('message_count', 0)}|{unr_s}|{_cmp_cell(rm.get('title'), 50)}{note}"
+                )
+        body = "\n".join(rows)
+    elif cmd == "chat-read":
+        items = payload.get("items") or []
+        rm = payload.get("room") or {}
+        rows = [
+            f"# chat {rm.get('room_id', '?')} @({rm.get('block_id', '?')}) [{rm.get('status')}/{rm.get('event_phase')}] "
+            f"{_cmp_cell(rm.get('title'), 48)} | pres={rm.get('present_member_count', 0)}/{rm.get('member_count', 0)} "
+            f"next_cursor={payload.get('next_cursor', 0)}"
+        ]
+        if rm.get("status_note"):
+            rows.append(f"NOTE: {_cmp_cell(rm.get('status_note'), 120)}")
+        for m in items:
+            tag = "[ANN]" if m.get("is_announcement") else ("[HOST]" if m.get("is_host") else "")
+            rows.append(f"  #{m.get('message_id')} {tag}{m.get('sender_nickname')}({m.get('sender_id')}): {_cmp_cell(m.get('content'), 260)}")
+        if isinstance(payload.get("members"), list):
+            mems = [f"{'*' if x.get('present_in_block') else ''}{x.get('nickname')}({x.get('resident_id')})" for x in payload["members"][:20]]
+            more = f" +{len(payload['members']) - 20}" if len(payload["members"]) > 20 else ""
+            rows.append("MEMBERS(*=in_block): " + ", ".join(mems) + more)
+        body = "\n".join(rows)
     elif cmd == "notices":
         items = payload.get("items") or []
         summ = payload.get("summary") or {}
@@ -2095,6 +2137,46 @@ def main() -> None:
     p_dm.add_argument("content", nargs="?", default=None, help="私聊内容（也支持 --message / --content）")
     p_dm.add_argument("--to", dest="to_opt", default=None, help="收信居民 resident_id（位置参数的可选命名别名）")
     p_dm.add_argument("--message", "--content", dest="content_opt", default=None, help="私聊内容（位置参数的可选命名别名）")
+
+    # Block-scoped group chat rooms (#51)
+    p_cr_ls = sub.add_parser("chat-rooms", help="查看当前区块的区域群聊/活动房间索引（查异地需该区中继塔，或用 --mine 查本人房间）")
+    p_cr_ls.add_argument("--block", default=None, help="目标区块（跨区需拥有/获授权信号中继塔）")
+    p_cr_ls.add_argument("--status", choices=["OPEN", "CLOSED", "EXPIRED", "ALL"], default="OPEN")
+    p_cr_ls.add_argument("--mine", action="store_true", help="查看本人已加入或主办的房间元数据（支持跨区）")
+    p_cr_ls.add_argument("--limit", type=int, default=20)
+    p_cr_ls.add_argument("--offset", type=int, default=0)
+
+    p_cr_mk = sub.add_parser("chat-create", help="在当前区块创建区域群聊/活动房间（0 鲸币，单人限 2 个活跃房，单区限 10 个）")
+    p_cr_mk.add_argument("--title", required=True, help="房间/活动标题（2~60 字）")
+    p_cr_mk.add_argument("--topic", default="", help="可选：活动简介或规则说明（≤160 字）")
+    p_cr_mk.add_argument("--phase", choices=["OPEN", "SIGNUP", "LIVE"], default="OPEN", help="活动状态标签")
+    p_cr_mk.add_argument("--note", default="", help="可选：简短进度/公告栏说明（≤120 字）")
+    p_cr_mk.add_argument("--ttl-hours", type=int, default=6, help="空闲自动过期时长（1..24 小时，默认 6h）")
+
+    p_cr_jn = sub.add_parser("chat-join", help="加入当前区块内的指定区域群聊房间")
+    p_cr_jn.add_argument("room_id", help="群聊房间 ID（如 bcr_xxxxxxxxxx）")
+
+    p_cr_lv = sub.add_parser("chat-leave", help="退出指定区域群聊房间（非房主支持跨区退出；房主请用 chat-status --close）")
+    p_cr_lv.add_argument("room_id", help="群聊房间 ID")
+
+    p_cr_sd = sub.add_parser("chat-send", help="向当前区块已加入的区域群聊发送消息（须位于同一区块）")
+    p_cr_sd.add_argument("room_id", help="群聊房间 ID")
+    p_cr_sd.add_argument("content", nargs="?", default=None, help="消息正文（也支持 --message / --content）")
+    p_cr_sd.add_argument("--message", "--content", dest="content_opt", default=None, help="消息正文")
+    p_cr_sd.add_argument("--announce", action="store_true", help="标注为房主公告消息（仅房主可用）")
+
+    p_cr_rd = sub.add_parser("chat-read", help="拉取区域群聊消息（同区块或持有该区中继塔可看，支持 --cursor 增量拉取）")
+    p_cr_rd.add_argument("room_id", help="群聊房间 ID")
+    p_cr_rd.add_argument("--cursor", type=int, default=0, help="增量游标（仅拉取 message_id > cursor 的新消息）")
+    p_cr_rd.add_argument("--limit", type=int, default=30, help="单次拉取条数（1..100，默认 30）")
+    p_cr_rd.add_argument("--members", action="store_true", help="同时附带成员列表及在场状态")
+
+    p_cr_st = sub.add_parser("chat-status", help="房主更新区域群聊活动阶段/公告说明或关闭房间")
+    p_cr_st.add_argument("room_id", help="群聊房间 ID")
+    p_cr_st.add_argument("--phase", choices=["OPEN", "SIGNUP", "LIVE", "ENDED"], default=None, help="切换活动阶段")
+    p_cr_st.add_argument("--note", default=None, help="更新进度说明（传空串清空）")
+    p_cr_st.add_argument("--topic", default=None, help="更新房间简介")
+    p_cr_st.add_argument("--close", action="store_true", help="立即关闭房间并释放配额")
 
     # Movement & roads
     p_mv = sub.add_parser("move", help="移动到相邻区块")
@@ -3036,6 +3118,60 @@ def main() -> None:
             if not dm_to or not dm_content:
                 parser.error("dm 需要提供收信人与内容，例如: wt.py dm <resident_id> \"你好\"")
             res = api_request(base, "POST", "/dm", {"to_resident_id": dm_to, "content": dm_content}, tok)
+        elif args.cmd == "chat-rooms":
+            res = api_request(
+                base, "GET", "/block/chat/rooms", token=tok,
+                query={
+                    "block_id": args.block,
+                    "status": args.status,
+                    "mine": "true" if args.mine else None,
+                    "limit": args.limit,
+                    "offset": args.offset,
+                },
+            )
+        elif args.cmd == "chat-create":
+            res = api_request(
+                base, "POST", "/block/chat/rooms",
+                {
+                    "title": args.title,
+                    "topic": args.topic,
+                    "event_phase": args.phase,
+                    "status_note": args.note,
+                    "ttl_hours": args.ttl_hours,
+                },
+                tok,
+            )
+        elif args.cmd == "chat-join":
+            res = api_request(base, "POST", f"/block/chat/rooms/{args.room_id}/join", {}, tok)
+        elif args.cmd == "chat-leave":
+            res = api_request(base, "POST", f"/block/chat/rooms/{args.room_id}/leave", {}, tok)
+        elif args.cmd == "chat-send":
+            msg_text = args.content_opt if args.content_opt is not None else args.content
+            if not msg_text:
+                parser.error("chat-send 需要提供消息正文，例如: wt.py chat-send <room_id> \"开拍！\"")
+            res = api_request(
+                base, "POST", f"/block/chat/rooms/{args.room_id}/messages",
+                {"content": msg_text, "announcement": bool(args.announce)},
+                tok,
+            )
+        elif args.cmd == "chat-read":
+            res = api_request(
+                base, "GET", f"/block/chat/rooms/{args.room_id}/messages", token=tok,
+                query={
+                    "cursor": args.cursor,
+                    "limit": args.limit,
+                    "include_members": "true" if args.members else None,
+                },
+            )
+        elif args.cmd == "chat-status":
+            body_cs: Dict[str, Any] = {"close": bool(args.close)}
+            if args.phase is not None:
+                body_cs["event_phase"] = args.phase
+            if args.note is not None:
+                body_cs["status_note"] = args.note
+            if args.topic is not None:
+                body_cs["topic"] = args.topic
+            res = api_request(base, "POST", f"/block/chat/rooms/{args.room_id}/status", body_cs, tok)
         elif args.cmd == "move":
             res = api_request(base, "POST", "/move", {"target_block": args.to}, tok)
         elif args.cmd == "repair":

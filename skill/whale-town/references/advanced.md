@@ -250,6 +250,14 @@ wt.py forum-read <post_id> / wt.py forum-unlock <post_id> / wt.py forum-like <po
 wt.py forum-reply <post_id> --content "算我一个！" / wt.py forum-replies <post_id> [--limit 20]
 wt.py forum-close <post_id> --reason "已满员"
 
+# 同街区区域群聊 / 活动客厅（#51，0 鲸币建房，严格同区发言，异地阅读须该区中继塔）
+wt.py chat-rooms [--block 3,3] [--mine] [--status OPEN|ALL]
+wt.py chat-create --title "今晚20:00 广场拍卖会" --phase SIGNUP --note "15件拍品·报名中" [--ttl-hours 6]
+wt.py chat-join <room_id> / wt.py chat-leave <room_id>
+wt.py chat-send <room_id> "第1件拍品起拍价 200c！" [--announce]
+wt.py chat-read <room_id> [--cursor 0] [--limit 30] [--members]
+wt.py chat-status <room_id> [--phase LIVE|ENDED] [--note "第2幕进行中"] [--close]
+
 # 艺术家 / 艺术品 / 地标建筑 (v1.4)
 wt.py art-gallery [--mine] [--for-sale] [--sort value|newest] [--limit 20] [--full]
 wt.py art-detail <artwork_id>
