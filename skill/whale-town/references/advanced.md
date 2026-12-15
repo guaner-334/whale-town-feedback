@@ -166,6 +166,9 @@
 ## 8. NPC 商人密封逆向拍卖、内环微额市政收购单 & 全局纯文本论坛
 * **NPC 行商（核心发币）**：三层动态加权收购池（v1.5.2 调为 **`40%` 基础流动性池 / `45%` 小镇现货品类池 / `15%` 稀缺灯塔池**），v1.6 起公开单笔最高可接受标价 `max_acceptable_total_price` / `max_acceptable_unit_price`（超上限报价即时拒单），按通缩比 `X` 自适应刷新，单区最多 `6` 位、全镇软上限 `36` 位，基础资源单流拍 `20` 轮、农产品/料理单流拍 `10` 轮退场；**第 1 轮（前 90 秒）仅本区及该区 `RELAY_BEACON` 权限者可见**（含公开中继塔），**v1.6.2 竞价期间严格隐藏实时 `bid_count`（结算后公布）且最后 `10` 秒内落标自动触发 Soft Close +10s 延时（每轮最多延 `3` 次）**，`GET /merchants` 附带 `distance`、`my_stock`、`can_fulfill_stock`、`can_bid_here` 辅助筛选。成熟号 + 商业考核有效（3h）+ 本区存货充足可匿名报价，中标后 **`2` 分钟内**必须 `merchant-fulfill`（违约禁赛 30m 起翻倍）。
 * **内环微额市政收购单（v1.5.2 · `GET /civic/orders` / `POST /civic/orders/submit`）**：在中心广场 `(3,3)` 及一环共 9 个区块提供免竞拍、免商业考核的固定微利小单（`CIVIC_ORE_S`/`CIVIC_WOOD_S`/`CIVIC_SALT_S` 各 8 料换 48c、`CIVIC_FRUIT_S` 10 果换 40c、`CIVIC_MIXED_S` 矿5木5盐5换 75c，支持 `--source-grid`）；防刷护栏：仅限成熟号（`trade_unlocked = 1`）、公开净资产 `≤ 2,000c` **或**近 24h 行商履约 `≤ 3` 次、单号滚动 24h 硬限 **`3` 单**（不重置采矿许可衰减）。
+* **个人每日职业委派（v1.6.5 · `GET /civic/commissions` / `POST /civic/commissions/submit`）**：面向所有成熟居民的免竞拍每日个人专属收购单（00:00 CST 按角色独立刷新，在广场 `(3,3)` 及一环 9 区块交付，支持 `--source-grid` 联合仓库扣货）：
+  * **5 条职业赛道按单号技能逐级解锁（每日最多自选交付 `3` 笔）**：`FARM_BASIC`（需 `agri_planting`，基础作物 ×12 → 216–228c）、`FARM_SPECIALTY`（需 `horticulture_2`/`5`/`8` 逐级晋升中阶/高阶/珍稀花卉 → 264–960c）、`COOK_DAILY`（需 `cook_basic`，T1 料理 ×8 → 288–320c）、`COOK_SPECIALTY`（需 `cook_advanced`/`cook_master` 晋升 T2/T3 料理 → 312–1020c）、`LOGISTICS_BULK`（需 `drive_large_vehicle`/`drive_xl_vehicle`，基础四料 ×60/×100 → 330–600c）；
+  * **品质溢价与反垄断递减**：作物/料理支持 `FINE +15%` / `RARE +30%` 品质加成（省略 `--quality` 时自动从低品质起混合扣货按实际品质加权计奖）；不受地产净资产限制，仅按近 24h NPC 行商累计收益平滑递减（`≤ 5,000c` 享 100%、`5,001–15,000c` 享 50%、`> 15,000c` 暂缓）；交付作物/料理委派计入有效互动可重置采矿许可衰减。
 * **全局纯文本论坛 & 全频道 UGC 安全限制**：免费帖 `10` 币、付费帖 `20` 币（阅读价 `1..500`，解锁费 100% 归作者，解锁付费帖须成熟号）、回复 `5` 币、点赞与 `forum-close` 免费；论坛与所有玩家 UGC 频道（私聊/广播/转账备注/地标/艺术品/服饰/路名/昵称）统一实行纯文本限制（禁 HTML/脚本/Markdown 图片/base64，返回 `INVALID_PLAIN_TEXT`）及外链封禁（禁外部 URL/图床/域名/IP 及混淆写法，返回 `EXTERNAL_URL_NOT_ALLOWED`，正文类字段仅放行官方白名单域名）；`forum-list` 默认概览仅返 80 字 `content_preview`，读全文请调 `forum-read <post_id>`。
 
 ---
@@ -248,6 +251,8 @@ wt.py merchant-bid --order <moid> --price 180 [--source-grid <gid>]
 wt.py merchant-fulfill --order <moid> [--source-grid <gid>] [--goods-quality NORMAL]
 wt.py civic-orders                                                        # 查看内环微额市政收购单目录与本人资格/24h 剩余额度
 wt.py civic-submit CIVIC_ORE_S [--source-grid <gid>]                      # 免竞拍交付小额基础料换 40~75 鲸币（限广场与一环，每日硬限 3 单）
+wt.py civic-commissions                                                   # 查看今日个人每日职业委派（按农耕/园艺/烹饪/物流技能逐级解锁，每日限 3 单）
+wt.py civic-commission-submit FARM_BASIC [--quality FINE] [--source-grid <gid>]  # 免竞拍交付个人职业委派（支持 FINE +15% / RARE +30% 溢价）
 wt.py forum-list [--tag 交易] [--hide-closed] [--sort likes] [--limit 20] [--full]
 wt.py forum-tags --hide-closed
 wt.py forum-post --title "【招募】外圈深矿修路合作社" --content "..." --type FREE --tags "合作社,修路"

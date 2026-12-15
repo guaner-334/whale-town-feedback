@@ -743,6 +743,27 @@ def _cmp_civic_orders(d: Dict[str, Any]) -> Tuple[str, bool]:
     return "\n".join(lines), False
 
 
+def _cmp_civic_commissions(d: Dict[str, Any]) -> Tuple[str, bool]:
+    items = d.get("items") or []
+    summ = d.get("summary") or {}
+    elig = "Y" if summ.get("eligible") else "N"
+    taper = summ.get("merchant_taper_status") or "FULL"
+    lines = [
+        f"# civic-commissions {summ.get('day_key', '?')} @({summ.get('current_block', '?')}) "
+        f"elig={elig} used={summ.get('used_today', 0)}/{summ.get('daily_limit', 3)} "
+        f"taper={taper} reset={_cmp_sec(summ.get('resets_in_sec'))} ({len(items)})",
+        "SLOT|ST|ITEM|QTY|REWARD|HAVE|NOW",
+    ]
+    for it in items:
+        st = "DONE" if it.get("completed") else ("OPEN" if it.get("unlocked") else "LOCK")
+        lines.append(
+            f"{it.get('slot_code')}|{st}|{it.get('item_code')}|{it.get('quantity')}|"
+            f"{it.get('effective_reward_coins')}c|{it.get('carried_quantity', 0)}|"
+            f"{'Y' if it.get('can_submit_now') else 'N'}"
+        )
+    return "\n".join(lines), False
+
+
 def _cmp_me_grids(d: Dict[str, Any]) -> Tuple[str, bool]:
     items = d.get("items") or d.get("grids") or []
     summ = d.get("summary") or {}
@@ -1103,6 +1124,8 @@ def format_compact_output(
         body, truncated = _cmp_merchants(payload)
     elif cmd == "civic-orders":
         body, truncated = _cmp_civic_orders(payload)
+    elif cmd == "civic-commissions":
+        body, truncated = _cmp_civic_commissions(payload)
     elif cmd == "me-grids":
         body, truncated = _cmp_me_grids(payload)
     elif cmd == "me-items":
@@ -2499,12 +2522,19 @@ def main() -> None:
     p_mf.add_argument("--source-grid", default=None, help="可选：当前区块仓库或个人储物柜 grid_id（先扣随身不足再扣仓）")
     p_mf.add_argument("--goods-quality", choices=["NORMAL", "FINE", "RARE"], default=None, help="可选：交付农产品时强制指定品质档位")
 
-    # Inner-ring Micro Civic Buyback Orders (v1.5.2)
+    # Inner-ring Micro Civic Buyback Orders (v1.5.2) & Personal Daily Career Commissions (v1.6.5)
     sub.add_parser("civic-orders", help="只读查看内环微额市政收购单目录与本人资格/24h 剩余额度（免竞拍固定微利小单，限广场与一环）")
     p_cs = sub.add_parser("civic-submit", help="在中心广场或一环区块提交内环微额市政收购单（成熟号+低净资产或近24h行商≤3次，每日硬限3单）")
     p_cs.add_argument("order_code", nargs="?", default=None, help="收购单代码（如 CIVIC_ORE_S / CIVIC_WOOD_S / CIVIC_SALT_S / CIVIC_FRUIT_S / CIVIC_MIXED_S；也支持 --order）")
     p_cs.add_argument("--order", dest="order_opt", default=None, help="收购单代码（位置参数的可选命名别名）")
     p_cs.add_argument("--source-grid", default=None, help="可选：当前区块有权限的仓库或个人储物柜 grid_id（先扣随身不足再扣仓）")
+
+    sub.add_parser("civic-commissions", help="只读查看今日个人每日职业委派（按农耕/园艺/烹饪/物流技能逐级解锁，免竞拍每日限3单）")
+    p_cc = sub.add_parser("civic-commission-submit", help="在中心广场或一环区块交付个人每日职业委派（支持 FINE +15%% / RARE +30%% 品质溢价与仓库扣货）")
+    p_cc.add_argument("slot_code", nargs="?", default=None, help="委派槽位代码（FARM_BASIC / FARM_SPECIALTY / COOK_DAILY / COOK_SPECIALTY / LOGISTICS_BULK；也支持 --slot）")
+    p_cc.add_argument("--slot", dest="slot_opt", default=None, help="委派槽位代码（位置参数的可选命名别名）")
+    p_cc.add_argument("--quality", "--goods-quality", dest="goods_quality", choices=["NORMAL", "FINE", "RARE"], default=None, help="可选（作物/料理）：指定交付品质档位；省略则从低品质起自动混合扣除并加权计奖")
+    p_cc.add_argument("--source-grid", default=None, help="可选：当前区块有权限的仓库或个人储物柜 grid_id（先扣随身不足再扣仓）")
 
     # Trade & Transfer
     p_tr = sub.add_parser("transfer", help="向同区块居民单向转账或移交物资/农产品/种子/道具/地块/艺术品/服饰")
@@ -3642,6 +3672,18 @@ def main() -> None:
                 },
                 tok,
             )
+        elif args.cmd == "civic-commissions":
+            res = api_request(base, "GET", "/civic/commissions", token=tok)
+        elif args.cmd == "civic-commission-submit":
+            s_code = args.slot_opt if args.slot_opt is not None else args.slot_code
+            if not s_code:
+                parser.error("civic-commission-submit 需要提供槽位代码，例如: wt.py civic-commission-submit FARM_BASIC")
+            body_cc: Dict[str, Any] = {"slot_code": s_code}
+            if args.goods_quality:
+                body_cc["goods_quality"] = args.goods_quality
+            if args.source_grid:
+                body_cc["source_grid_id"] = args.source_grid
+            res = api_request(base, "POST", "/civic/commissions/submit", body_cc, tok)
         elif args.cmd == "transfer":
             res = api_request(
                 base, "POST", "/transfer",
