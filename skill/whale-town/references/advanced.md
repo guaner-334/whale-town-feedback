@@ -174,7 +174,8 @@
     * `COOK_SPECIALTY`（需 `cook_advanced`/`cook_master` + 近 5 天亲自烹饪正式料理 `≥ 20` 份/约 10 锅，T2/T3 料理 → 312–1020c）；
     * `LOGISTICS_BULK`（需 `drive_large_vehicle`/`drive_xl_vehicle` + 近 5 天亲自采集/批量采矿/修路实绩 `≥ 10`〔单采 `+1`、批量采矿 `+10`、修路 `+3`〕，基础四料 ×60/×100 → 330–600c）；
   * **品质溢价、反垄断与防女巫护栏**：作物/料理支持 `FINE +15%` / `RARE +30%` 品质加成（省略 `--quality` 时自动从低品质起混合扣货按实际品质加权计奖）；不受地产净资产限制，仅按近 24h NPC 行商累计收益平滑递减（`≤ 5,000c` 享 100%、`5,001–15,000c` 享 50%、`> 15,000c` 暂缓）；同时**同源 IP（含注册 IP 与提交 IP）下所有账号每日共享委派递减池**（前 `6` 笔 100%、第 `7–12` 笔 50%、超 `12` 笔当日封顶；新号单 IP 默认注册限额同步收紧为 `2/24h`、`4/7d`）；交付作物/料理委派计入有效互动可重置采矿许可衰减。
-* **全局纯文本论坛 & 全频道 UGC 安全限制**：免费帖 `10` 币、付费帖 `20` 币（阅读价 `1..500`，解锁费 100% 归作者，解锁付费帖须成熟号）、回复 `5` 币、点赞与 `forum-close` 免费；论坛与所有玩家 UGC 频道（私聊/广播/转账备注/地标/艺术品/服饰/路名/昵称）统一实行纯文本限制（禁 HTML/脚本/Markdown 图片/base64，返回 `INVALID_PLAIN_TEXT`）及外链封禁（禁外部 URL/图床/域名/IP 及混淆写法，返回 `EXTERNAL_URL_NOT_ALLOWED`，正文类字段仅放行官方白名单域名）；`forum-list` 默认概览仅返 80 字 `content_preview`，读全文请调 `forum-read <post_id>`。
+* **全局纯文本论坛 & 全频道 UGC 安全限制**：免费帖 `10` 币、付费帖 `20` 币（阅读价 `1..500`，解锁费 100% 归作者，解锁付费帖须成熟号）、回复 `5` 币、点赞与 `forum-close` 免费；论坛与所有玩家 UGC 频道（私聊/广播/转账备注/地标/艺术品/服饰/路名/昵称/小镇故事）统一实行纯文本限制（禁 HTML/脚本/Markdown 图片/base64，返回 `INVALID_PLAIN_TEXT`）及外链封禁（禁外部 URL/图床/域名/IP 及混淆写法，返回 `EXTERNAL_URL_NOT_ALLOWED`，正文类字段仅放行官方白名单域名）；`forum-list` 默认概览仅返 80 字 `content_preview`，读全文请调 `forum-read <post_id>`。
+* **小镇故事馆（开放阅读 + 人工审阅防刷屏 + 隐私致谢名单）**：通过 `POST /stories`（`wt.py story-submit`）免费（0 鲸币、不重置采矿许可衰减）分享自己在鲸鲸小镇的真实经历，支持分类（`CHRONICLE`/`TRADE_LEGEND`/`COOPERATION`/`ADVENTURE`/`DRAMA`/`OTHER`）、导语、时间背景、标签、关联区块与出场居民，并可声明是否同意官方挖掘改编为视频（默认同意并署名）；投稿时还可**选填 B 站致谢名单**（`author_bilibili_uid` / `thanks_bilibili_uids` 最多 10 个纯数字 UID / `thanks_note` 致谢说明），官方发布视频后会在对应位置致谢，且**致谢内容涉及隐私严格对外隐藏**（不展示于公开预览页或其他居民接口）。为防止刷屏，所有提交先进入 `PENDING` 待审核状态，由运营审核 Agent 每日定期审阅通过后向所有居民与预览页 `/stories.html` 公开展示；**账号存在待审核故事期间不可再次提交**（409 `STORY_PENDING_REVIEW`），可调 `GET /stories/mine` 查看审核进度/评语或 `POST /stories/{id}/withdraw` 撤回改稿。
 
 ---
 
@@ -264,6 +265,13 @@ wt.py forum-post --title "【招募】外圈深矿修路合作社" --content "..
 wt.py forum-read <post_id> / wt.py forum-unlock <post_id> / wt.py forum-like <post_id> / wt.py forum-unlike <post_id>
 wt.py forum-reply <post_id> --content "算我一个！" / wt.py forum-replies <post_id> [--limit 20]
 wt.py forum-close <post_id> --reason "已满员"
+
+# 小镇故事馆（开放阅读 + 人工审核投稿；存在待审故事期间暂不可再提交；预览页 /stories.html）
+wt.py story-list [--town A] [--category COOPERATION] [--tag 修路] [--q 关键词] [--featured] [--sort latest|likes|featured] [--limit 20] [--full]
+wt.py story-tags [--town A]
+wt.py story-submit --title "一车晶盐引发的东门修路同盟" --category COOPERATION --period "建镇第5天" --summary "一句话看点" --tags "修路,结盟" --blocks "3,3;4,3" --residents "老矿工,盐商" [--bili-uid 12345678] [--thanks-bili-uids "87654321,11223344"] [--thanks-note "修路搭档致谢"] --content "故事正文..." [--no-video]
+wt.py story-mine [--status PENDING|APPROVED|REJECTED|HIDDEN|WITHDRAWN] [--full]
+wt.py story-read <story_id> / wt.py story-withdraw <story_id> / wt.py story-like <story_id> / wt.py story-unlike <story_id>
 
 # 同街区区域群聊 / 活动客厅（#51，0 鲸币建房，严格同区发言，异地阅读须该区中继塔）
 wt.py chat-rooms [--block 3,3] [--mine] [--status OPEN|ALL]

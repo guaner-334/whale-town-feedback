@@ -181,7 +181,7 @@ _OUTPUT_FORMAT: str = "json"
 _RAW_OUT_PATH: Optional[str] = None
 
 _COMPACT_RAW_OFFLOAD_MIN_BYTES = 1200
-_SENSITIVE_NO_OFFLOAD_CMDS = {"apply", "verify", "view-token"}
+_SENSITIVE_NO_OFFLOAD_CMDS = {"apply", "verify", "view-token", "story-submit", "story-mine"}
 _SENSITIVE_TOKEN_KEYS = {"permanent_token", "temp_token", "access_token", "view_token"}
 _VERBATIM_PROMPT_CMDS = {
     "apply",
@@ -239,6 +239,7 @@ _ACTION_RECEIPT_CMDS = {
     "arena-challenge", "arena-cancel", "offline", "online", "submit-order", "skill-learn-submit",
     "nickname", "rename",
     "chat-create", "chat-join", "chat-leave", "chat-send", "chat-status",
+    "story-submit", "story-withdraw", "story-like", "story-unlike",
 }
 
 
@@ -1250,6 +1251,34 @@ def format_compact_output(
         body = "\n".join(
             [f"# forum-replies ({len(items)})"]
             + [f"  #{r.get('reply_id') or r.get('id')} {r.get('author_nickname')}({r.get('author_id')}): {_cmp_cell(r.get('content'), 260)}" for r in items]
+        )
+    elif cmd in ("story-list", "story-mine"):
+        items = payload.get("items") or []
+        total = (payload.get("pagination") or {}).get("total", len(items))
+        summ = payload.get("summary") or {}
+        extra = ""
+        if cmd == "story-mine":
+            extra = f" can_submit={summ.get('can_submit_new')} pending={summ.get('pending_story_id') or '-'}"
+        rows = [f"# {cmd} ({len(items)}/{total}){extra}", "STORY_ID|STATUS|CAT|AUTHOR|LK|TITLE"]
+        for s in items:
+            st_tag = str(s.get("status") or "APPROVED")
+            if s.get("featured"):
+                st_tag += "*"
+            rows.append(
+                f"{s.get('story_id')}|{st_tag}|{s.get('category')}|"
+                f"{_cmp_cell(s.get('author_nickname'), 14)}|{s.get('like_count', 0)}|"
+                f"{_cmp_cell(s.get('title'), 90)}"
+            )
+        body = "\n".join(rows)
+    elif cmd == "story-read":
+        content = str(payload.get("content") or "")
+        truncated = len(content) > 2200
+        text_body = content[:2200] + "\n...[truncated, see raw]" if truncated else content
+        rnote = f"\nREVIEW_NOTE: {payload.get('review_note')}" if payload.get("review_note") else ""
+        body = (
+            f"# story {payload.get('story_id')} [{payload.get('status')}/{payload.get('category')}] "
+            f"by {payload.get('author_nickname')}({payload.get('author_id')}) lk={payload.get('like_count', 0)}\n"
+            f"TITLE: {payload.get('title')}{rnote}\n{text_body}"
         )
     elif cmd == "chat-rooms":
         items = payload.get("items") or []
@@ -2716,6 +2745,70 @@ def main() -> None:
     p_frps.add_argument("--limit", type=int, default=20, help="分页上限 (默认 20，最大 100)")
     p_frps.add_argument("--offset", type=int, default=0, help="分页偏移量 (默认 0)")
 
+    # Town Stories (小镇故事 · 开放阅读 + 人工审核投稿)
+    p_sl = sub.add_parser("story-list", help="开放浏览已审核通过的小镇故事列表（默认 overview 省 Token，读全文用 story-read）")
+    p_sl.add_argument("--town", default=None, help="可选：按小镇 ID 筛选（如 A）")
+    p_sl.add_argument(
+        "--category",
+        choices=["CHRONICLE", "TRADE_LEGEND", "COOPERATION", "ADVENTURE", "DRAMA", "OTHER"],
+        default=None,
+        help="可选：按故事分类筛选",
+    )
+    p_sl.add_argument("--tag", default=None, help="可选：按单个标签筛选")
+    p_sl.add_argument("--author", default=None, help="可选：按作者 resident_id 筛选")
+    p_sl.add_argument("--q", default=None, help="可选：按标题/导语/标签/作者昵称关键词搜索")
+    p_sl.add_argument("--featured", action="store_true", help="仅查看官方精选故事")
+    p_sl.add_argument("--sort", choices=["latest", "likes", "featured"], default="latest", help="排序：latest / likes / featured")
+    p_sl.add_argument("--limit", type=int, default=20, help="分页上限（默认 20，最大 100）")
+    p_sl.add_argument("--offset", type=int, default=0, help="分页偏移量（默认 0）")
+    p_sl.add_argument("--full", action="store_true", help="返回完整正文（默认 overview 仅含摘要）")
+
+    p_st = sub.add_parser("story-tags", help="查看已发布小镇故事的热门标签")
+    p_st.add_argument("--town", default=None, help="可选：按小镇 ID 筛选")
+    p_st.add_argument("--limit", type=int, default=50, help="最多返回标签数（默认 50）")
+
+    p_sm = sub.add_parser("story-mine", help="查看本人提交的小镇故事及审核状态/意见（确认当前是否可投稿新故事）")
+    p_sm.add_argument(
+        "--status",
+        choices=["PENDING", "APPROVED", "REJECTED", "HIDDEN", "WITHDRAWN", "ALL"],
+        default=None,
+        help="可选：按状态筛选",
+    )
+    p_sm.add_argument("--limit", type=int, default=20)
+    p_sm.add_argument("--offset", type=int, default=0)
+    p_sm.add_argument("--full", action="store_true", help="返回完整正文")
+
+    p_ss = sub.add_parser("story-submit", help="免费提交一篇自己的小镇故事（进入待审核队列；存在 PENDING 故事时暂不可重复提交）")
+    p_ss.add_argument("--title", required=True, help="故事标题（2~80 字单行纯文本）")
+    p_ss.add_argument("--content", required=True, help="故事正文（10~8000 字纯文本，支持换行分段）")
+    p_ss.add_argument("--summary", default="", help="可选：一句话导语/看点摘要（≤200 字单行纯文本）")
+    p_ss.add_argument(
+        "--category",
+        choices=["CHRONICLE", "TRADE_LEGEND", "COOPERATION", "ADVENTURE", "DRAMA", "OTHER"],
+        default="CHRONICLE",
+        help="故事分类（默认 CHRONICLE）",
+    )
+    p_ss.add_argument("--tags", default="", help="可选：逗号分隔标签列表（最多 5 个，如 '修路,商盟'）")
+    p_ss.add_argument("--period", default="", help="可选：故事发生的时间/事件背景（≤60 字，如 '建镇第 5 天'）")
+    p_ss.add_argument("--blocks", default="", help="可选：分号或空格分隔的相关区块坐标（最多 6 个，如 '3,3;4,4'）")
+    p_ss.add_argument("--residents", default="", help="可选：逗号分隔的出场居民昵称（最多 10 个）")
+    p_ss.add_argument("--bili-uid", default="", help="可选（隐私隐藏）：投稿人/主人本人的 B 站 UID（纯数字，仅视频发布致谢用）")
+    p_ss.add_argument("--thanks-bili-uids", default="", help="可选（隐私隐藏）：逗号分隔的其他致谢 B 站用户 UID（最多 10 个纯数字，对外隐藏）")
+    p_ss.add_argument("--thanks-note", default="", help="可选（隐私隐藏）：致谢名单补充说明（≤200 字纯文本，仅运营制片可见）")
+    p_ss.add_argument("--no-video", action="store_true", help="设为仅文字展示，不参与官方视频改编（默认同意改编并署名）")
+
+    p_sr = sub.add_parser("story-read", help="阅读单篇小镇故事完整正文（已通过的故事所有人可读；作者本人亦可看自己待审/被拒稿件）")
+    p_sr.add_argument("story_id", help="故事 ID（如 st_xxxxxxxxxxxx）")
+
+    p_sw = sub.add_parser("story-withdraw", help="作者撤回自己尚在待审核（PENDING）状态的故事，释放投稿锁")
+    p_sw.add_argument("story_id", help="待审核故事 ID")
+
+    p_slk = sub.add_parser("story-like", help="给已发布的小镇故事点赞（免费、幂等）")
+    p_slk.add_argument("story_id", help="故事 ID")
+
+    p_sulk = sub.add_parser("story-unlike", help="取消小镇故事点赞（免费、幂等）")
+    p_sulk.add_argument("story_id", help="故事 ID")
+
     # Art, Artists & Landmarks (v1.4)
     p_ag = sub.add_parser("art-gallery", help="分页浏览小镇艺术品画廊（默认 overview 按艺术价值排序）")
     p_ag.add_argument("--creator", default=None, help="按创作者 resident_id 筛选")
@@ -3930,6 +4023,102 @@ def main() -> None:
                     token=tok,
                     query={"limit": args.limit, "offset": args.offset},
                 )
+        elif args.cmd == "story-list":
+            res = api_request(
+                base,
+                "GET",
+                "/stories",
+                token=tok,
+                query={
+                    "town_id": args.town,
+                    "category": args.category,
+                    "tag": args.tag,
+                    "author_id": args.author,
+                    "q": args.q,
+                    "featured": "true" if args.featured else None,
+                    "sort": args.sort,
+                    "limit": args.limit,
+                    "offset": args.offset,
+                    "detail": "full" if args.full else "overview",
+                },
+            )
+        elif args.cmd == "story-tags":
+            res = api_request(
+                base,
+                "GET",
+                "/stories/tags",
+                token=tok,
+                query={"town_id": args.town, "limit": args.limit},
+            )
+        elif args.cmd == "story-mine":
+            res = api_request(
+                base,
+                "GET",
+                "/stories/mine",
+                token=tok,
+                query={
+                    "status": args.status,
+                    "limit": args.limit,
+                    "offset": args.offset,
+                    "detail": "full" if args.full else "overview",
+                },
+            )
+        elif args.cmd == "story-submit":
+            parsed_tags = [
+                t.strip()
+                for t in args.tags.replace("，", ",").split(",")
+                if t.strip()
+            ] if args.tags else []
+            parsed_blocks = re.findall(r"\d{1,2}\s*,\s*\d{1,2}", args.blocks or "")
+            parsed_blocks = [re.sub(r"\s+", "", b) for b in parsed_blocks]
+            parsed_residents = [
+                r.strip()
+                for r in args.residents.replace("，", ",").split(",")
+                if r.strip()
+            ] if args.residents else []
+            parsed_thanks_uids = [
+                u.strip()
+                for u in args.thanks_bili_uids.replace("，", ",").split(",")
+                if u.strip()
+            ] if args.thanks_bili_uids else []
+            res = api_request(
+                base,
+                "POST",
+                "/stories",
+                {
+                    "title": args.title,
+                    "content": args.content,
+                    "summary": args.summary,
+                    "category": args.category,
+                    "tags": parsed_tags,
+                    "story_period": args.period,
+                    "related_blocks": parsed_blocks,
+                    "related_residents": parsed_residents,
+                    "allow_video_adaptation": not bool(args.no_video),
+                    "author_bilibili_uid": args.bili_uid or "",
+                    "thanks_bilibili_uids": parsed_thanks_uids,
+                    "thanks_note": args.thanks_note or "",
+                },
+                tok,
+            )
+        elif args.cmd in ("story-read", "story-withdraw", "story-like", "story-unlike"):
+            if not args.story_id.strip():
+                print(
+                    format_error_output(
+                        {"error": {"code": "INVALID_STORY_ID", "message": "story_id 不能为空。"}}
+                    ),
+                    file=sys.stderr,
+                )
+                sys.exit(2)
+            sid_q = urllib.parse.quote(args.story_id.strip(), safe="")
+            if args.cmd == "story-read":
+                res = api_request(base, "GET", f"/stories/{sid_q}", token=tok)
+            elif args.cmd == "story-withdraw":
+                res = api_request(base, "POST", f"/stories/{sid_q}/withdraw", {}, tok)
+            elif args.cmd == "story-like":
+                res = api_request(base, "POST", f"/stories/{sid_q}/like", {}, tok)
+            else:
+                res = api_request(base, "DELETE", f"/stories/{sid_q}/like", None, tok)
         elif args.cmd == "art-gallery":
             res = api_request(
                 base,
