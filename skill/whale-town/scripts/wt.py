@@ -748,14 +748,27 @@ def _cmp_civic_commissions(d: Dict[str, Any]) -> Tuple[str, bool]:
     summ = d.get("summary") or {}
     elig = "Y" if summ.get("eligible") else "N"
     taper = summ.get("merchant_taper_status") or "FULL"
+    ip_st = summ.get("ip_taper_status")
+    ip_seg = (
+        f" ip={summ.get('ip_used_today', 0)}/{summ.get('ip_daily_cap_limit', 12)}({ip_st})"
+        if ip_st in ("HALF", "PAUSED")
+        else ""
+    )
     lines = [
         f"# civic-commissions {summ.get('day_key', '?')} @({summ.get('current_block', '?')}) "
         f"elig={elig} used={summ.get('used_today', 0)}/{summ.get('daily_limit', 3)} "
-        f"taper={taper} reset={_cmp_sec(summ.get('resets_in_sec'))} ({len(items)})",
+        f"taper={taper}{ip_seg} reset={_cmp_sec(summ.get('resets_in_sec'))} ({len(items)})",
         "SLOT|ST|ITEM|QTY|REWARD|HAVE|NOW",
     ]
     for it in items:
-        st = "DONE" if it.get("completed") else ("OPEN" if it.get("unlocked") else "LOCK")
+        if it.get("completed"):
+            st = "DONE"
+        elif not it.get("unlocked"):
+            st = "LOCK"
+        elif it.get("activity_met") is False:
+            st = f"ACT({it.get('activity_progress', 0)}/{it.get('activity_required', 0)})"
+        else:
+            st = "OPEN"
         lines.append(
             f"{it.get('slot_code')}|{st}|{it.get('item_code')}|{it.get('quantity')}|"
             f"{it.get('effective_reward_coins')}c|{it.get('carried_quantity', 0)}|"
