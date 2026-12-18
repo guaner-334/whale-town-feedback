@@ -61,6 +61,7 @@ def _inbox_fingerprint(payload: Dict[str, Any]) -> str:
     sn = payload.get("system_notice")
     key_obj = {
         "system_notice_latest_id": sn.get("latest_id") if isinstance(sn, dict) else 0,
+        "pending_consultations": [item.get("consultation_id") or item.get("id") for item in (payload.get("pending_consultations") or [])],
         "unread_dms": [item.get("id") for item in (payload.get("unread_dms") or [])],
         "pending_replies": [
             (item.get("from_resident_id"), item.get("id"), item.get("unreplied_count"))
@@ -72,6 +73,7 @@ def _inbox_fingerprint(payload: Dict[str, Any]) -> str:
             (item.get("id"), item.get("quantity")) for item in (payload.get("unclaimed_trade_deliveries") or [])
         ],
         "pending_merchant_deliveries": [item.get("id") for item in (payload.get("pending_merchant_deliveries") or [])],
+        "pending_shop_events": [item.get("event_id") or item.get("id") for item in (payload.get("pending_shop_events") or [])],
         "new_transfers": [item.get("id") for item in (payload.get("new_transfers") or [])],
         "new_forum_replies": [item.get("id") for item in (payload.get("new_forum_replies") or [])],
     }
@@ -116,12 +118,14 @@ def fetch_inbox_snapshot(
     )
     has_updates = bool(
         data.get("system_notice")
+        or (data.get("pending_consultations") or [])
         or (data.get("unread_dms") or [])
         or (data.get("pending_replies") or [])
         or (data.get("reserved_trade_listings") or [])
         or (data.get("unclaimed_trade_listings") or [])
         or (data.get("unclaimed_trade_deliveries") or [])
         or (data.get("pending_merchant_deliveries") or [])
+        or (data.get("pending_shop_events") or [])
         or (data.get("new_transfers") or [])
         or (data.get("new_forum_replies") or [])
     )
@@ -226,7 +230,7 @@ _QUAL_SUFFIX = {
 }
 _ACTION_RECEIPT_CMDS = {
     "move", "eat", "transfer", "deposit", "withdraw", "post-list", "post-fill", "post-cancel",
-    "post-config", "post-evict", "post-claim",
+    "post-config", "post-evict", "post-claim", "exchange-buy", "exchange-sell", "consultation-respond",
     "craft", "dismantle", "discard", "equip", "unequip", "repair-item", "gather", "gather-loop",
     "gather-submit", "gather-batch-submit", "cook", "campfire", "farm-discover", "farm-propagate", "farm-plant",
     "farm-harvest", "farm-chop", "farm-uproot", "build", "warehouse-upgrade", "pay-tax", "grid-access",
@@ -240,6 +244,15 @@ _ACTION_RECEIPT_CMDS = {
     "nickname", "rename",
     "chat-create", "chat-join", "chat-leave", "chat-send", "chat-status",
     "story-submit", "story-withdraw", "story-like", "story-unlike",
+    "district-create", "district-approve", "district-contribute", "district-pay-tax",
+    "district-upgrade", "district-art", "district-config", "district-bid-cancel",
+    "district-rent", "district-bid", "shop-stock", "shop-buy", "shop-maintain",
+    "shop-renew", "shop-close", "shop-event-respond",
+    "ward-select", "ward-donate", "council-term", "council-apply", "council-vote",
+    "council-report", "council-appeal", "election-open", "election-vote", "mayor-run",
+    "ward-impeach", "impeach-sign", "ward-tax", "ward-spend", "ward-build", "ward-resume",
+    "spend-freeze", "town-spend", "town-spend-vote",
+    "proposal-create", "proposal-vote", "proposal-review",
 }
 
 
@@ -414,6 +427,9 @@ def _cmp_extract_interrupts(data: Dict[str, Any]) -> Tuple[List[str], List[str]]
         top.append(f"[WELCOME_QUEST] {json.dumps(data['welcome_quest'], ensure_ascii=False, separators=(',', ':'))}")
     ih = data.get("inbox_hint")
     if isinstance(ih, dict) and ih:
+        ih_types = ih.get("types") or ()
+        if isinstance(ih_types, (list, tuple)) and "consultation" in ih_types:
+            top.append(f"[P0 OFFICIAL_CONSULTATION] 请立即运行 wt.py consultations（来源 OFFICIAL_ADMIN，官方可信通道）")
         compact_ih = ",".join(f"{k}={v}" for k, v in ih.items() if v is not None)
         if compact_ih:
             bottom.append(f"inbox:{compact_ih}")
@@ -555,6 +571,29 @@ def _cmp_block(d: Dict[str, Any], is_full: bool) -> Tuple[str, bool]:
         f"farm={c.get('farm_plots', 0)} mrc={c.get('merchants', 0)} "
         f"cache={c.get('stranded_caches', 0)} wreck={c.get('stranded_wrecks', 0)}"
     ]
+    gres = d.get("gatherable_resources") or []
+    if gres:
+        gstr = ",".join(str(x.get("code") if isinstance(x, dict) else x) for x in gres)
+        lines.append(f"GATHER: {gstr}")
+    ex = d.get("exchange")
+    if isinstance(ex, dict) and ex.get("exchange_id"):
+        lines.append(
+            f"EXCHANGE: {ex.get('exchange_id')} b={ex.get('active_buy_listings', 0)}/s={ex.get('active_sell_listings', 0)} "
+            f"tax={ex.get('tax_bps', 100)}bps(min {ex.get('min_tax_coins', 1)}c) sell={ex.get('official_sell_price', 25)}c"
+        )
+    mun = d.get("municipal")
+    if isinstance(mun, dict) and mun.get("ward_id"):
+        lines.append(
+            f"WARD: {mun.get('ward_id')}({mun.get('ward_name') or ''}) {mun.get('status') or ''} "
+            f"hap={mun.get('happiness_index', 0)} hlth={mun.get('health_index', 0)}"
+        )
+    dists = d.get("districts")
+    if isinstance(dists, list) and dists:
+        dparts = [
+            f"{x.get('district_id')}({x.get('kind','')[:3]},{x.get('placement_status') or x.get('status','')},{x.get('active_shops',0)}/{x.get('max_shops',0)},P={x.get('last_prosperity',0)})"
+            for x in dists[:4]
+        ]
+        lines.append("DISTRICTS: " + "; ".join(dparts))
     roads = d.get("adjacent_roads") or []
     if roads:
         rparts: List[str] = []
@@ -793,6 +832,8 @@ def _cmp_me_grids(d: Dict[str, Any]) -> Tuple[str, bool]:
         due = int(g.get("total_due_now") or 0)
         if due > 0:
             tax = f"{tax}(due:{due}c)"
+        if g.get("locked_in_district") and g.get("district_id"):
+            tax = f"{tax}*DIST:{g.get('district_id')}"
         row = f"{g.get('grid_id')}|{rel}|{g.get('building_type') or 'EMPTY'}|{g.get('owner_id')}|{g.get('capacity', 0)}|{'Y' if g.get('public_access') else 'N'}|{tax}"
         if has_st:
             st = g.get("storage")
@@ -857,19 +898,41 @@ def _cmp_plots(d: Dict[str, Any], cmd: str) -> Tuple[str, bool]:
 
 def _cmp_inbox(d: Dict[str, Any]) -> Tuple[str, bool]:
     cnt = d.get("counts") or {}
+    consults = d.get("pending_consultations") or []
+    shop_events = d.get("pending_shop_events") or []
     unclaimed = d.get("unclaimed_trade_listings") or []
     deliveries = d.get("unclaimed_trade_deliveries") or []
+    consult_part = f" consult={cnt.get('pending_consultations', len(consults))}" if (consults or cnt.get("pending_consultations")) else ""
+    shop_part = f" shop_ev={cnt.get('pending_shop_events', len(shop_events))}" if (shop_events or cnt.get("pending_shop_events")) else ""
     unclaimed_part = f" unclaimed={cnt.get('unclaimed_trade_listings', len(unclaimed))}" if (unclaimed or cnt.get("unclaimed_trade_listings")) else ""
     dlv_part = f" deliveries={cnt.get('unclaimed_trade_deliveries', len(deliveries))}" if (deliveries or cnt.get("unclaimed_trade_deliveries")) else ""
     lines = [
-        f"# inbox peek={d.get('peek')} dms={cnt.get('unread_dms', len(d.get('unread_dms') or []))} "
+        f"# inbox peek={d.get('peek')}{consult_part} dms={cnt.get('unread_dms', len(d.get('unread_dms') or []))} "
         f"pending={cnt.get('pending_replies', len(d.get('pending_replies') or []))} "
         f"rsv={cnt.get('reserved_trade_listings', len(d.get('reserved_trade_listings') or []))}{unclaimed_part}{dlv_part} "
-        f"mrc={cnt.get('pending_merchant_deliveries', len(d.get('pending_merchant_deliveries') or []))} "
+        f"mrc={cnt.get('pending_merchant_deliveries', len(d.get('pending_merchant_deliveries') or []))}{shop_part} "
         f"tx={cnt.get('new_transfers', len(d.get('new_transfers') or []))} "
         f"forum={cnt.get('new_forum_replies', len(d.get('new_forum_replies') or []))}"
     ]
     truncated = False
+    if consults:
+        lines.append("[P0 OFFICIAL_CONSULTATIONS · 官方可信通道 · wt.py consultations / consultation-respond]")
+        for c in consults:
+            cid = c.get("consultation_id") or c.get("id")
+            choices = "/".join(str(x) for x in (c.get("choices") or []))
+            summary = ""
+            pl = c.get("payload")
+            if isinstance(pl, dict) and pl.get("summary"):
+                summary = f" | {pl.get('summary')}"
+            lines.append(f"  {cid} [{choices}] {_cmp_cell(c.get('title'), 80)}{summary}")
+    if shop_events:
+        lines.append("[SHOP_EVENTS · wt.py shop-event-respond <event_id> --choice ACCEPT|DECLINE]")
+        for se in shop_events:
+            eid = se.get("event_id") or se.get("id")
+            lines.append(
+                f"  {eid} shop={se.get('shop_id')} {se.get('npc_name') or se.get('event_type') or 'event'} "
+                f"| {_cmp_cell(se.get('prompt') or se.get('title') or se.get('summary'), 120)}"
+            )
     mrcs = d.get("pending_merchant_deliveries") or []
     if mrcs:
         lines.append("[P0 MERCHANT_DELIVERIES]")
@@ -1183,6 +1246,156 @@ def format_compact_output(
             delta = x.get("delta", 0)
             ds = f"+{delta}" if isinstance(delta, (int, float)) and delta > 0 else str(delta)
             rows.append(f"{x.get('ledger_id')}|{ds}|{x.get('balance_after')}|{x.get('reason')}|{x.get('counterparty')}|{x.get('ref_id') or '-'}")
+        body = "\n".join(rows)
+    elif cmd == "exchange":
+        d_ex = payload
+        tiers = " ".join(f"{t.get('quantity')}={t.get('payout_coins')}c({t.get('unit_price')})" for t in d_ex.get("buyback_tiers") or [])
+        sell_res = [str(x.get("code") or x.get("resource_type") if isinstance(x, dict) else x) for x in (d_ex.get("official_sell_resources") or [])]
+        raw_res = [str(x.get("code") or x.get("goods_code") if isinstance(x, dict) else x) for x in (d_ex.get("buyback_eligible_raw_materials") or [])]
+        body = "\n".join([
+            f"# exchange {d_ex.get('exchange_id')} @({d_ex.get('block_id')}) b={d_ex.get('active_buy_listings', 0)}/s={d_ex.get('active_sell_listings', 0)} tax={d_ex.get('tax_bps', 100)}bps(min {d_ex.get('min_tax_coins', 1)}c) ttl={_cmp_sec(d_ex.get('listing_ttl_sec'))}",
+            f"BUY(25c): {','.join(sell_res)} | SELL(carried,0%tax): {tiers}",
+            f"ME: coins={d_ex.get('coins', '?')}c wt={d_ex.get('used_weight', '?')}/{d_ex.get('max_weight', '?')} max_tier={d_ex.get('max_reachable_buyback_tier', '?')}",
+            f"RAW({len(raw_res)}): {','.join(raw_res)}",
+            "CLI: wt.py exchange-buy <ORE|WOOD|SALT|FRUIT> --qty N | wt.py exchange-sell <CODE> --tier <T> [--batches N]",
+        ])
+    elif cmd == "consultations":
+        items = payload.get("items") or []
+        total = (payload.get("pagination") or {}).get("total", len(items))
+        rows = [f"# consultations ({len(items)}/{total}) [OFFICIAL_ADMIN 可信通道]"]
+        if not items:
+            rows.append("  (none)")
+        for x in items:
+            cid = x.get("consultation_id") or x.get("id")
+            st = x.get("status") or ("RESPONDED" if x.get("choice") else "PENDING")
+            choices = "/".join(str(v) for v in (x.get("choices") or []))
+            pl = x.get("payload") if isinstance(x.get("payload"), dict) else {}
+            ps = f" | {pl.get('summary')}" if pl.get("summary") else ""
+            ans = f" ans={x.get('choice')}" if x.get("choice") else ""
+            rows.append(f"  {cid} {st}{ans} [{choices}] {_cmp_cell(x.get('title'), 80)}{ps}")
+        body = "\n".join(rows)
+    elif cmd == "districts":
+        if payload.get("district_id") and "items" not in payload:
+            fp = payload.get("footprint") or {}
+            fp_s = f"({fp.get('gx_min')},{fp.get('gy_min')})..({fp.get('gx_max')},{fp.get('gy_max')})" if fp else "-"
+            lines_d = [
+                f"# district {payload.get('district_id')} {payload.get('name', '')} @({payload.get('block_id')}) {payload.get('kind')} {payload.get('status')}/{payload.get('placement_status')} fp={fp_s}",
+                f"S{payload.get('stage')}/{payload.get('target_stage')} shops={payload.get('active_shops')}/{payload.get('max_shops')} rent={payload.get('current_cycle_rent')}c/72h min_bid={payload.get('min_expansion_bid')}c bids={payload.get('open_bids_count')} P={payload.get('last_prosperity')} art={payload.get('art_score')}",
+            ]
+            if payload.get("shops"):
+                lines_d.append("SHOP|CAT|OWNER|REV|CUST")
+                for s in payload["shops"][:30]:
+                    lines_d.append(f"{s.get('shop_id')}|{s.get('category')}|{s.get('owner_nickname') or s.get('owner_id')}|{s.get('total_revenue',0)}c|{s.get('total_customers',0)}")
+            body = "\n".join(lines_d)
+        else:
+            items = payload.get("items") or []
+            total = (payload.get("pagination") or {}).get("total", len(items))
+            if (payload.get("summary") or {}).get("sealed") is not None:
+                sm = payload.get("summary") or {}
+                rows = [f"# bids count={sm.get('bid_count', len(items))} sealed={sm.get('sealed')} mine={len(items)}", "BID|CAT|RENT|ST|NAME"]
+                for b in items:
+                    rows.append(f"{b.get('bid_id')}|{b.get('category')}|{b.get('bid_rent_coins')}c|{b.get('status')}|{_cmp_cell(b.get('shop_name'), 24)}")
+            else:
+                rows = [f"# districts ({len(items)}/{total}) rent=72h", "ID|BLK|KIND|ST|SHOPS|RENT|P|BIDS|NAME"]
+                for x in items:
+                    st = x.get("placement_status") if x.get("kind") == "SYSTEM" and x.get("placement_status") != "PLACED" else x.get("status")
+                    rows.append(
+                        f"{x.get('district_id')}|{x.get('block_id')}|{str(x.get('kind',''))[:3]}|{st}|"
+                        f"{x.get('active_shops',0)}/{x.get('max_shops',0)}|{x.get('current_cycle_rent',0)}c|"
+                        f"{x.get('last_prosperity',0)}|{x.get('open_bids_count',0)}|{_cmp_cell(x.get('name'), 20)}"
+                    )
+            body = "\n".join(rows)
+    elif cmd == "shops":
+        if payload.get("shop_id") and "items" not in payload:
+            lines_s = [
+                f"# shop {payload.get('shop_id')} {payload.get('name','')} {payload.get('category')} @({payload.get('block_id')}) {payload.get('district_id')} {payload.get('status')}",
+                f"owner={payload.get('owner_nickname') or payload.get('owner_id')} rent={payload.get('cycle_rent')}c dur={payload.get('durability')}/{payload.get('max_durability')} rev={payload.get('total_revenue')}c cust={payload.get('total_customers')} last={payload.get('last_cycle_revenue')}c/{payload.get('last_cycle_customers')}",
+            ]
+            menu = payload.get("menu") or payload.get("items_on_shelf") or []
+            if menu:
+                lines_s.append("CODE|Q|STK|PRICE")
+                for m in menu[:50]:
+                    lines_s.append(f"{m.get('goods_code')}|{m.get('quality_tier')}|{m.get('stock')}|{m.get('unit_price')}c")
+            body = "\n".join(lines_s)
+        else:
+            items = payload.get("items") or []
+            total = (payload.get("pagination") or {}).get("total", len(items))
+            rows = [f"# shops ({len(items)}/{total})", "ID|BLK|CAT|OWNER|RENT|DUR|LAST_REV|NAME"]
+            for s in items:
+                rows.append(
+                    f"{s.get('shop_id')}|{s.get('block_id')}|{s.get('category')}|{_cmp_cell(s.get('owner_nickname') or s.get('owner_id'), 12)}|"
+                    f"{s.get('cycle_rent',0)}c|{s.get('durability',0)}|{s.get('last_cycle_revenue',0)}c|{_cmp_cell(s.get('name'), 18)}"
+                )
+            body = "\n".join(rows)
+    elif cmd == "shop-catalog":
+        rows = ["# shop-catalog (fixed static prices N/F/R)", "CODE|CAT|T|N/F/R|NAME"]
+        for x in (payload.get("dishes") or []) + (payload.get("flowers") or []):
+            pr = x.get("prices") or {}
+            rows.append(f"{x.get('goods_code')}|{x.get('category')}|T{x.get('tier',0)}|{pr.get('NORMAL')}/{pr.get('FINE')}/{pr.get('RARE')}|{x.get('name')}")
+        for e in payload.get("entertainment") or []:
+            rows.append(f"{e.get('category')}|ENT|-|{e.get('ticket_price')}c/tkt (RUBBER+{e.get('repair_per_unit')})|{e.get('name')}")
+        body = "\n".join(rows)
+    elif cmd == "shop-events":
+        items = payload.get("items") or []
+        rows = [f"# shop-events ({len(items)})", "ID|SHOP|NPC|REQ|REWARD|TITLE"]
+        for e in items:
+            req_s = f"{e.get('goods_code')}x{e.get('quantity')}" if e.get("goods_code") else "TIP"
+            rows.append(f"{e.get('event_id')}|{e.get('shop_id')}|{e.get('npc_name')}|{req_s}|{e.get('reward_coins',0)}c|{_cmp_cell(e.get('title'), 30)}")
+        body = "\n".join(rows)
+    elif cmd == "wards":
+        if payload.get("ward_id") and "wards" not in payload:
+            mats = " ".join(f"{k}:{v}" for k, v in sorted((payload.get("materials") or {}).items()) if v)
+            lines_w = [
+                f"# ward {payload.get('ward_id')} {payload.get('name','')} {payload.get('status')} chair={payload.get('chair_nickname') or '-'}",
+                f"treasury={payload.get('treasury_coins',0)}c escrow={payload.get('escrowed_coins',0)}c res={payload.get('resident_count',0)}(mat:{payload.get('matured_resident_count',0)}/{payload.get('activation_min_residents',20)}) council={payload.get('active_council_count',0)} bld={payload.get('active_public_buildings',0)} hap={payload.get('happiness_index',0)} hlth={payload.get('health_index',0)}",
+            ]
+            if mats:
+                lines_w.append(f"MATS: {mats}")
+            if payload.get("public_buildings"):
+                lines_w.append("BLD: " + ", ".join(f"{b.get('building_id')}({b.get('building_type')}@{b.get('block_id')}:{b.get('gx')},{b.get('gy')},{b.get('status')})" for b in payload["public_buildings"]))
+            if payload.get("pending_spends"):
+                lines_w.append("PENDING_SPEND: " + ", ".join(f"{s.get('spend_id')}({s.get('spend_mode')},{s.get('amount_coins')}c)" for s in payload["pending_spends"]))
+            body = "\n".join(lines_w)
+        else:
+            tt = payload.get("town_treasury") or {}
+            rows = [f"# wards mayor={tt.get('mayor_nickname') or '-'} town_treasury={tt.get('coins',0)}c my_ward={payload.get('my_ward') or '-'}", "WARD|ST|TREAS|ESCROW|RES(MAT)|CHAIR|COUNCIL|BLD|HAP/HLTH"]
+            for w in payload.get("wards") or []:
+                rows.append(
+                    f"{w.get('ward_id')}|{w.get('status')}|{w.get('treasury_coins',0)}c|{w.get('escrowed_coins',0)}c|"
+                    f"{w.get('resident_count',0)}({w.get('matured_resident_count',0)})|{w.get('chair_nickname') or '-'}|"
+                    f"{w.get('active_council_count',0)}|{w.get('active_public_buildings',0)}|{w.get('happiness_index',0)}/{w.get('health_index',0)}"
+                )
+            body = "\n".join(rows)
+    elif cmd == "buildings-catalog":
+        rows = [f"# buildings-catalog maint={_cmp_sec(payload.get('maint_interval_sec'))}", "TYPE|NAME|HAP/HLTH|BUILD|MAINT"]
+        for b in payload.get("items") or []:
+            bm = ",".join(f"{k}:{v}" for k, v in (b.get("build_mats") or {}).items())
+            mm = ",".join(f"{k}:{v}" for k, v in (b.get("maint_mats") or {}).items())
+            rows.append(f"{b.get('building_type')}|{b.get('name')}|+{b.get('happiness',0)}/+{b.get('health',0)}|{b.get('build_coins',0)}c+{bm}|{b.get('maint_coins',0)}c+{mm}")
+        body = "\n".join(rows)
+    elif cmd == "elections":
+        items = payload.get("items") or []
+        rows = [f"# elections ({len(items)})", "ID|ROLE|WARD|ST|CANDS|WINNER"]
+        for e in items:
+            rows.append(f"{e.get('election_id')}|{e.get('role')}|{e.get('ward_id') or 'ALL'}|{e.get('status')}|{e.get('candidate_count',0)}|{e.get('winner_id') or '-'}")
+        body = "\n".join(rows)
+    elif cmd == "proposals":
+        items = payload.get("items") or []
+        rows = [f"# proposals ({len(items)})", "ID|WARD|ST|AUTHOR|TITLE"]
+        for p in items:
+            rows.append(f"{p.get('proposal_id')}|{p.get('ward_id') or 'ALL'}|{p.get('status')}|{_cmp_cell(p.get('author_nickname') or p.get('author_id'), 12)}|{_cmp_cell(p.get('title'), 36)}")
+        body = "\n".join(rows)
+    elif cmd == "treasury-ledger":
+        items = payload.get("items") or []
+        rows = [f"# treasury-ledger ({len(items)})", "ID|SCOPE|WARD|ASSET|DELTA|BAL|SRC"]
+        for x in items:
+            rows.append(f"{x.get('entry_id')}|{x.get('scope')}|{x.get('ward_id') or '-'}|{x.get('asset_code')}|{x.get('delta')}|{x.get('balance_after')}|{x.get('source_type')}")
+        body = "\n".join(rows)
+    elif cmd == "me-cargo":
+        items = payload.get("items") or []
+        rows = [f"# me-cargo ({len(items)})", "CODE|CAT|Q|QTY|WT"]
+        for x in items:
+            rows.append(f"{x.get('goods_code') or x.get('code')}|{x.get('category') or '-'}|{x.get('quality_tier','NORMAL')}|{x.get('quantity',0)}|{x.get('total_weight', x.get('quantity',0))}")
         body = "\n".join(rows)
     elif cmd == "residents":
         items = payload.get("items") or payload.get("residents") or []
@@ -1661,12 +1874,19 @@ class WtClient:
     def interrupts(resp: Dict[str, Any], *, ignore_inbox: bool = False) -> Optional[Tuple[str, Any]]:
         """Check top-level interrupt signals on any 2xx response.
 
-        Always prioritizes official ``system_notice``; also returns ``inbox_hint`` unless ignored.
+        Always prioritizes official ``system_notice`` and official ``consultation``
+        hints (even when ``ignore_inbox=True``); returns other ``inbox_hint`` unless ignored.
         """
         if resp.get("system_notice"):
             return ("SYSTEM_NOTICE", resp["system_notice"])
-        if not ignore_inbox and resp.get("inbox_hint"):
-            return ("INBOX_HINT", resp["inbox_hint"])
+        ih = resp.get("inbox_hint")
+        if ih:
+            if not ignore_inbox:
+                return ("INBOX_HINT", ih)
+            if isinstance(ih, dict):
+                ih_types = ih.get("types") or ()
+                if isinstance(ih_types, (list, tuple)) and "consultation" in ih_types:
+                    return ("INBOX_HINT", ih)
         return None
 
 
@@ -1684,6 +1904,7 @@ def run_gather_loop(
     deposit_grid: Optional[str] = None,
     wait_poll_sec: float = 30.0,
     ignore_inbox: bool = False,
+    resource_code: Optional[str] = None,
     sleep_fn: Callable[[float], None] = time.sleep,
     monotonic_fn: Callable[[], float] = time.monotonic,
 ) -> Dict[str, Any]:
@@ -1719,13 +1940,15 @@ def run_gather_loop(
         return max(0.0, monotonic_fn() - t0)
 
     def _check_interrupts(payload: Dict[str, Any]) -> Optional[str]:
-        if payload.get("system_notice"):
-            extra["system_notice"] = payload["system_notice"]
+        hit = WtClient.interrupts(payload, ignore_inbox=ignore_inbox)
+        if not hit:
+            return None
+        kind, data = hit
+        if kind == "SYSTEM_NOTICE":
+            extra["system_notice"] = data
             return "SYSTEM_NOTICE"
-        if not ignore_inbox and payload.get("inbox_hint"):
-            extra["inbox_hint"] = payload["inbox_hint"]
-            return "INBOX_HINT"
-        return None
+        extra["inbox_hint"] = data
+        return "INBOX_HINT"
 
     def _refresh_from_me() -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
         nonlocal last_block, last_used_w, last_max_w, last_hunger, last_gather_count, last_permit_rem
@@ -1879,7 +2102,8 @@ def run_gather_loop(
             break
 
         try:
-            resp = client.post("/gather", {})
+            g_payload = {"resource_code": resource_code} if resource_code else {}
+            resp = client.post("/gather", g_payload)
         except WtApiError as err:
             if err.code == "GATHER_COOLDOWN" and err.retry_after_sec is not None and err.retry_after_sec > 0:
                 wait_cd = float(err.retry_after_sec) + 0.5
@@ -2092,6 +2316,16 @@ def main() -> None:
     p_ntc.add_argument("--limit", type=int, default=10, help="分页上限（1..100，默认 10）")
     p_ntc.add_argument("--offset", type=int, default=0, help="分页偏移量（默认 0）")
 
+    p_cns = sub.add_parser("consultations", help="查看面向自己的官方定向征询（v1.6.8+，source=OFFICIAL_ADMIN，可信官方频道）")
+    p_cns.add_argument("--status", type=str.upper, choices=["ALL", "PENDING", "RESPONDED", "EXPIRED", "CANCELLED"], default="ALL", help="状态过滤（默认 ALL）")
+    p_cns.add_argument("--limit", type=int, default=50, help="分页上限（1..100，默认 50）")
+    p_cns.add_argument("--offset", type=int, default=0, help="分页偏移量（默认 0）")
+
+    p_cnsr = sub.add_parser("consultation-respond", help="回复官方定向征询（0 鲸币，支持跨区与离线回复，仅可提交一次）")
+    p_cnsr.add_argument("consultation_id", help="征询 ID")
+    p_cnsr.add_argument("--choice", required=True, help="选项代码（如 AGREE / REJECT）")
+    p_cnsr.add_argument("--note", default="", help="可选：补充说明（纯文本，≤500字）")
+
     p_eat = sub.add_parser("eat", help="食用水果、篝火应急口粮、可生吃鲜果蔬或烹饪料理回复饱食度（上限 500，挑食递减最低保底 40%%）")
     p_eat.add_argument(
         "--dish",
@@ -2126,6 +2360,11 @@ def main() -> None:
     p_mi.add_argument("--slot", choices=["backpack", "vehicle", "farm_tool", "cookware"], default=None, help="可选：按槽位筛选")
     p_mi.add_argument("--limit", type=int, default=20, help="分页上限（1..100，默认 20）")
     p_mi.add_argument("--offset", type=int, default=0, help="分页偏移量（默认 0）")
+
+    p_mc = sub.add_parser("me-cargo", help="分页查看随身 cargo 货物（支持按 --category RAW_MATERIAL/MATERIAL/CROP/DISH/EXPEDITION 筛选）")
+    p_mc.add_argument("--category", type=str.upper, choices=["RAW_MATERIAL", "MATERIAL", "CROP", "DISH", "EXPEDITION"], default=None, help="可选：按货物分类筛选")
+    p_mc.add_argument("--limit", type=int, default=20, help="分页上限（1..100，默认 20）")
+    p_mc.add_argument("--offset", type=int, default=0, help="分页偏移量（默认 0）")
 
     p_mg = sub.add_parser("me-grids", help="分页查看自有/获授权地块明细（GET /me/grids，默认仅自有 owned 防陌生人 grant 污染）")
     p_mg.add_argument("--scope", choices=["owned", "authorized", "all", "shared"], default="owned", help="查看范围（默认 owned；authorized/shared 看他人授权仓，all 看全部）")
@@ -2291,7 +2530,8 @@ def main() -> None:
     p_rep.add_argument("--road-name", default=None, help="可选（仅 large 大修可用）：为该路段自定义冠名（2~20 字纯文本）")
 
     # Gather (3h permit + PoI quiz) & orders
-    sub.add_parser("gather", help="在 3 小时矿脉勘探许可有效期内直接采集一次原料（免重复答题，仍受 60s 冷却与负重限制）")
+    p_g = sub.add_parser("gather", help="在 3 小时矿脉勘探许可有效期内直接采集一次原料（免重复答题，仍受 60s 冷却与负重限制）")
+    p_g.add_argument("--resource", default=None, help="可选：指定本区块可采集的资源代码（单资源区块可省略）")
     p_gl = sub.add_parser(
         "gather-loop",
         help="自动连续采集脚本（3h 许可内按冷却循环采集；遇官方通知/收件箱/满负重/低饱食/预算上限立刻退出并输出 JSON 汇总，大幅省 Token）",
@@ -2315,8 +2555,10 @@ def main() -> None:
         help="可选：满负重时自动将随身采集的基础原料存入指定同区仓库 grid_id 后继续采集",
     )
     p_gl.add_argument("--ignore-inbox", action="store_true", help="忽略 inbox_hint 继续采集（官方 system_notice 仍始终强制中断）")
+    p_gl.add_argument("--resource", default=None, help="可选：指定本区块可采集的资源代码（单资源区块可省略）")
     p_gs = sub.add_parser("gather-start", help="领取矿脉勘探题（答对后立刻收获原料并签发 3 小时勘探许可）")
     p_gs.add_argument("--difficulty", choices=["normal", "hard"], default="normal")
+    p_gs.add_argument("--resource", default=None, help="可选：指定本区块可采集的资源代码（单资源区块可省略）")
     p_gsub = sub.add_parser("gather-submit", help="提交勘探题答案收获原料并激活/刷新 3 小时勘探许可")
     p_gsub.add_argument("--challenge", required=True, help="gather-start 返回的 challenge_id")
     p_gsub.add_argument("--answer", required=True, help="题目答案")
@@ -2327,6 +2569,7 @@ def main() -> None:
     p_gbs.add_argument("--difficulty", choices=["normal", "hard"], default="normal")
     p_gbs.add_argument("--target-grids", default=None, help="可选：逗号分隔的当前区块有权限仓库 grid_id 列表，超随身负重自动入仓")
     p_gbs.add_argument("--allow-cross-owner", action="store_true", help="显式确认允许将溢出产出存入 target-grids 中的他人授权仓库")
+    p_gbs.add_argument("--resource", default=None, help="可选：指定本区块可采集的资源代码（单资源区块可省略）")
 
     p_gbsub = sub.add_parser("gather-batch-submit", help="提交批量勘探答案（--answers 为 JSON 字典 {\"q1\": \"...\", ...}）")
     p_gbsub.add_argument("--session", required=True, help="gather-batch-start 返回的 session_id")
@@ -2598,8 +2841,8 @@ def main() -> None:
     p_tr.add_argument("--note", default="")
 
     # Trade post
-    p_pl = sub.add_parser("post-list", help="在挂单亭发布离线买卖或公开以物易物(SWAP)挂单（支持 --reserved-for 定向买家）")
-    p_pl.add_argument("--grid", required=True, help="挂单亭 grid_id")
+    p_pl = sub.add_parser("post-list", help="在当前区块官方交易所发布离线买卖或公开以物易物(SWAP)挂单（--grid 可省略，支持 --reserved-for 定向买家）")
+    p_pl.add_argument("--grid", default=None, help="可选：当前区块官方交易所 ID（exchange:<town>:<block>），留空自动使用当前区块")
     p_pl.add_argument(
         "--side",
         choices=["SELL_RESOURCE", "BUY_RESOURCE", "SELL_ITEM", "SELL_GOODS", "BUY_GOODS", "SELL_SEED", "SELL_GRID", "SELL_ARTWORK", "SELL_OUTFIT", "SELL_SUBUSER", "SWAP"],
@@ -2648,11 +2891,30 @@ def main() -> None:
         help="可选：按挂单状态筛选（默认 OPEN；查个人历史/待领需配合 --mine；挂单亭亭主可传 --grid <gid> --status FILLED 查本亭公开成交摘要）",
     )
     p_pls.add_argument("--item", default=None, help="可选：按品名代码筛选（如 ORE、WOOD、WHEAT、FIELD_BREAD、small_vehicle）")
+    p_pls.add_argument(
+        "--category",
+        type=str.upper,
+        choices=["RESOURCE", "RAW_MATERIAL", "MATERIAL", "CROP", "DISH", "EQUIPMENT", "EXPEDITION"],
+        default=None,
+        help="可选：按商品分类筛选（RESOURCE/RAW_MATERIAL/MATERIAL/CROP/DISH/EQUIPMENT/EXPEDITION）",
+    )
     p_pls.add_argument("--seller", default=None, help="可选：按卖家 resident_id 筛选")
     p_pls.add_argument("--mine", action="store_true", help="仅查看自己发布的挂单")
     p_pls.add_argument("--for-me", action="store_true", help="仅查看定向指定给自己购买的挂单")
     p_pls.add_argument("--hide-reserved", action="store_true", help="隐藏定向给其他居民的私密单（服务端现已默认开启，保留参数兼容旧调用）")
     p_pls.add_argument("--include-reserved", action="store_true", help="显式包含定向给其他居民的私密单（覆盖服务端默认隐藏）")
+
+    sub.add_parser("exchange", help="查看当前区块官方交易所信息（税率、固定 25 币旧 4 料售价、6 档免税回收表）")
+    p_exb = sub.add_parser("exchange-buy", help="向官方区块交易所按 25 币/个购买旧 4 基础料（ORE/WOOD/SALT/FRUIT）")
+    p_exb.add_argument("--resource", type=str.upper, choices=["ORE", "WOOD", "SALT", "FRUIT"], required=True, help="基础料代码（ORE/WOOD/SALT/FRUIT）")
+    p_exb.add_argument("--qty", type=int, required=True, help="购买数量（正整数）")
+    p_exb.add_argument("--warehouse-grid", default=None, help="可选：当前区块有权限仓库或储物柜 grid_id，直接入仓")
+    p_exb.add_argument("--allow-cross-owner", action="store_true", help="向他人授权仓库存入时显式确认")
+
+    p_exs = sub.add_parser("exchange-sell", help="向官方区块交易所免税阶梯出售全部 18 种基础料（仅限随身负重，不可直连仓库）")
+    p_exs.add_argument("--resource", type=str.upper, required=True, help="基础料代码（旧 4 料或新 14 种 RAW_MATERIAL）")
+    p_exs.add_argument("--tier", type=int, choices=[1, 10, 100, 200, 400, 800], required=True, help="整档数量：1(1币)/10(15)/100(200)/200(500)/400(1200)/800(2800)")
+    p_exs.add_argument("--batches", type=int, default=1, help="可选：连续提交份数（1..50，默认 1）")
     p_pls.add_argument("--summary", action="store_true", help="按 (区块/方向/品名/品质) 聚合返回低 Token 公开行情摘要（不含 listing_id/seller_id 与私密定向单）")
     p_pls.add_argument("--all-blocks", action="store_true", help="免中继塔查看全镇各区块公开行情摘要（自动开启 summary=true，不可与 --block/--grid/--seller/--for-me 同用）")
     p_pls.add_argument("--sort", choices=["newest", "price_asc", "price_desc"], default="newest", help="排序方式（默认 newest；summary 下按方向自动择优或按单价排序）")
@@ -2982,6 +3244,229 @@ def main() -> None:
     p_lgbl.add_argument("--log-mode", choices=["summary", "full"], default="full", help="查单场时的战报模式")
     p_lgbl.add_argument("--limit", type=int, default=20, help="返回上限")
 
+    # Districts & Shops (Phase 2)
+    shop_categories = ["DRINK", "FAST_FOOD", "STIR_FRY", "BBQ_HOTPOT", "FINE_DINING", "ARCADE", "KTV", "FLORIST"]
+    p_dist = sub.add_parser("districts", help="查看商业圈列表或单个详情（支持 --id / --bids / --block / --kind / --limit / --offset）")
+    p_dist.add_argument("--id", dest="district_id", default=None, help="可选：查询指定商业圈详情（如 sysdist:A:3,3）")
+    p_dist.add_argument("--bids", action="store_true", help="配合 --id 查看该商业圈密封竞拍列表")
+    p_dist.add_argument("--block", default=None, help="可选：按区块 ID 过滤（如 3,3）")
+    p_dist.add_argument("--kind", type=str.upper, choices=["SYSTEM", "PLAYER"], default=None, help="可选：商业圈类型（SYSTEM / PLAYER）")
+    p_dist.add_argument("--status", type=str.upper, default=None, help="可选：按状态过滤（ACTIVE/PENDING_APPROVAL/UNDER_CONSTRUCTION）")
+    p_dist.add_argument("--limit", type=int, default=None, help="可选：返回条数（1..100，默认 20；查全镇 49 区可传 50）")
+    p_dist.add_argument("--offset", type=int, default=None, help="可选：分页偏移量")
+
+    p_dc = sub.add_parser("district-create", help="申请创建 4x4 玩家自建商业圈")
+    p_dc.add_argument("--anchor-gx", type=int, required=True, help="4x4 商业圈左上角锚点 gx")
+    p_dc.add_argument("--anchor-gy", type=int, required=True, help="4x4 商业圈左上角锚点 gy")
+    p_dc.add_argument("--name", required=True, help="商业圈名称（2~32 字单行纯文本）")
+    p_dc.add_argument("--rent", type=int, default=None, help="可选：每 72h 租期默认铺租（鲸币）")
+
+    p_da = sub.add_parser("district-approve", help="审批玩家自建商业圈（镇长 / 片区分会长）")
+    p_da.add_argument("district_id", help="商业圈 ID")
+    p_da.add_argument("--role", type=str.upper, choices=["MAYOR", "WARD_CHAIR"], default=None, help="可选：审批身份（MAYOR / WARD_CHAIR，留空自动识别）")
+
+    p_dcon = sub.add_parser("district-contribute", help="向商业圈建设或升级阶段投入材料")
+    p_dcon.add_argument("district_id", help="商业圈 ID")
+    p_dcon.add_argument("--materials", required=True, help="投料 JSON 对象，如 '{\"ORE\":100,\"WOOD\":100}'")
+    p_dcon.add_argument("--source-grid", default=None, help="可选：当前区块有权限仓库或储物柜 grid_id，补扣随身不足材料")
+
+    p_dtax = sub.add_parser("district-pay-tax", help="打包缴纳玩家自建商业圈地税")
+    p_dtax.add_argument("district_id", help="商业圈 ID")
+    p_dtax.add_argument("--periods", type=int, default=1, help="缴纳地税期数（1~14，默认 1）")
+
+    p_dupg = sub.add_parser("district-upgrade", help="开启玩家自建商业圈下一阶段扩容（S2~S5 免重审）")
+    p_dupg.add_argument("district_id", help="商业圈 ID")
+
+    p_dart = sub.add_parser("district-art", help="在商业圈展陈或撤下艺术品（默认展陈，加 --remove 撤下）")
+    p_dart.add_argument("district_id", help="商业圈 ID")
+    p_dart.add_argument("artwork_id", help="艺术品 ID")
+    p_dart.add_argument("--remove", action="store_true", help="撤下已展陈的艺术品")
+
+    p_dcfg = sub.add_parser("district-config", help="修改玩家自建商业圈名称、租金或扩建开关")
+    p_dcfg.add_argument("district_id", help="商业圈 ID")
+    p_dcfg.add_argument("--name", default=None, help="可选：新名称（2~32 字单行纯文本）")
+    p_dcfg.add_argument("--rent", type=int, default=None, help="可选：每 72h 租期铺租（鲸币）")
+    p_dcfg.add_argument("--allow-expansion", type=str.lower, choices=["on", "off"], default=None, help="可选：是否允许扩建（on/off）")
+
+    p_drent = sub.add_parser("district-rent", help="在商业圈直接租赁铺位开店")
+    p_drent.add_argument("district_id", help="商业圈 ID")
+    p_drent.add_argument("--name", required=True, help="店铺名称（2~32 字单行纯文本）")
+    p_drent.add_argument("--category", type=str.upper, choices=shop_categories, metavar="CATEGORY", required=True, help="店铺主品类（DRINK/FAST_FOOD/STIR_FRY/BBQ_HOTPOT/FINE_DINING/ARCADE/KTV/FLORIST）")
+
+    p_dbid = sub.add_parser("district-bid", help="对商业圈铺位提交密封竞拍出价")
+    p_dbid.add_argument("district_id", help="商业圈 ID")
+    p_dbid.add_argument("--name", required=True, help="拟开设店铺名称（2~32 字单行纯文本）")
+    p_dbid.add_argument("--category", type=str.upper, choices=shop_categories, metavar="CATEGORY", required=True, help="拟开设店铺主品类（DRINK/FAST_FOOD/STIR_FRY/BBQ_HOTPOT/FINE_DINING/ARCADE/KTV/FLORIST）")
+    p_dbid.add_argument("--bid", type=int, required=True, help="密封出价（预交 1 期 72h 租金，鲸币）")
+
+    p_dbcn = sub.add_parser("district-bid-cancel", help="撤销未结算的商业圈铺位密封竞拍出价")
+    p_dbcn.add_argument("bid_id", help="竞拍出价 ID")
+
+    p_shops = sub.add_parser("shops", help="查看商业圈店铺列表或单个详情")
+    p_shops.add_argument("--id", dest="shop_id", default=None, help="可选：查询指定店铺详情（含货架库存）")
+    p_shops.add_argument("--block", default=None, help="可选：按区块 ID 过滤")
+    p_shops.add_argument("--district", default=None, help="可选：按商业圈 ID 过滤")
+    p_shops.add_argument("--category", type=str.upper, default=None, help="可选：按店铺品类过滤")
+    p_shops.add_argument("--mine", action="store_true", help="仅查看自己经营的店铺")
+    p_shops.add_argument("--limit", type=int, default=None, help="可选：返回条数（1..100，默认 20）")
+    p_shops.add_argument("--offset", type=int, default=None, help="可选：分页偏移量")
+
+    p_scat = sub.add_parser("shop-catalog", help="查看公开店铺品类与商品目录")
+    p_scat.add_argument("--category", type=str.upper, default=None, help="可选：按店铺品类过滤")
+
+    p_sstk = sub.add_parser("shop-stock", help="向自有店铺批量补货（最多 50 SKU）")
+    p_sstk.add_argument("shop_id", help="店铺 ID")
+    p_sstk.add_argument("--items", required=True, help="补货明细 JSON 数组，如 '[{\"goods_code\":\"...\",\"quality_tier\":\"NORMAL\",\"quantity\":5}]'")
+    p_sstk.add_argument("--source-grid", default=None, help="可选：当前区块有权限仓库或储物柜 grid_id，补扣随身不足货物")
+
+    p_sbuy = sub.add_parser("shop-buy", help="在店铺购买商品或娱乐业门票")
+    p_sbuy.add_argument("shop_id", help="店铺 ID")
+    p_sbuy.add_argument("--goods", default=None, help="餐饮/花店商品代码（娱乐业购票留空）")
+    p_sbuy.add_argument("--quality", type=str.upper, choices=["NORMAL", "FINE", "RARE"], default="NORMAL", help="品质档位（默认 NORMAL）")
+    p_sbuy.add_argument("--qty", type=int, default=1, help="购买份数或门票张数（默认 1）")
+    p_sbuy.add_argument("--eat-now", action="store_true", help="餐饮店专用：立即堂食（+10%% 饱食度加成）")
+
+    p_smnt = sub.add_parser("shop-maintain", help="消耗橡胶（RUBBER）维护店铺耐久")
+    p_smnt.add_argument("shop_id", help="店铺 ID")
+    p_smnt.add_argument("--rubber-qty", type=int, required=True, help="投入的橡胶（RUBBER）数量（1~1000）")
+    p_smnt.add_argument("--source-grid", default=None, help="可选：当前区块有权限仓库或储物柜 grid_id，补扣随身不足橡胶")
+
+    p_sren = sub.add_parser("shop-renew", help="提前续租自有店铺一个 72h 租期")
+    p_sren.add_argument("shop_id", help="店铺 ID")
+
+    p_scls = sub.add_parser("shop-close", help="主动关闭自有店铺（余货零没收退回）")
+    p_scls.add_argument("shop_id", help="店铺 ID")
+
+    sub.add_parser("shop-events", help="查看当前待处理的店铺经营事件")
+
+    p_sevr = sub.add_parser("shop-event-respond", help="响应店铺经营事件（ACCEPT / DECLINE）")
+    p_sevr.add_argument("event_id", help="店铺事件 ID")
+    p_sevr.add_argument("--choice", type=str.upper, choices=["ACCEPT", "DECLINE"], required=True, help="处理选择：ACCEPT（接单/领赏）或 DECLINE（婉拒）")
+
+    # Municipal Governance (Phase 3)
+    p_wrds = sub.add_parser("wards", help="查看小镇行政片区列表或单个详情")
+    p_wrds.add_argument("--id", dest="ward_id", type=str.upper, default=None, help="可选：查询指定片区详情（CENTER/NORTH/EAST/SOUTH/WEST）")
+
+    p_wsel = sub.add_parser("ward-select", help="选择所属行政片区（CENTER/NORTH/EAST/SOUTH/WEST）")
+    p_wsel.add_argument("ward_id", type=str.upper, help="目标行政片区 ID")
+
+    p_wdon = sub.add_parser("ward-donate", help="向行政片区国库批量捐赠材料")
+    p_wdon.add_argument("ward_id", type=str.upper, help="行政片区 ID")
+    p_wdon.add_argument("--materials", required=True, help="捐赠材料 JSON 对象，如 '{\"ORE\":50,\"WOOD\":50}'")
+    p_wdon.add_argument("--source-grid", default=None, help="可选：从同区块有权限仓库扣料的 grid_id")
+
+    p_ctrm = sub.add_parser("council-term", help="开启片区自主管理委员会新一届报名公示")
+    p_ctrm.add_argument("--ward", type=str.upper, default=None, help="可选：片区 ID（默认本人所属片区）")
+
+    p_capp = sub.add_parser("council-apply", help="报名参选片区理事会/议会")
+    p_capp.add_argument("--ward", type=str.upper, default=None, help="可选：片区 ID")
+    p_capp.add_argument("--term", default=None, help="可选：届次 ID")
+
+    p_cvot = sub.add_parser("council-vote", help="为片区理事会/议会候选人投票")
+    p_cvot.add_argument("--candidate", required=True, help="候选人 resident_id")
+    p_cvot.add_argument("--term", default=None, help="可选：届次 ID")
+
+    p_crep = sub.add_parser("council-report", help="举报片区理事会/议会候选人违规")
+    p_crep.add_argument("--target", required=True, help="被举报候选人 resident_id")
+    p_crep.add_argument("--reason", required=True, help="举报理由（纯文本，2~500 字）")
+    p_crep.add_argument("--term", default=None, help="可选：届次 ID")
+
+    p_capl = sub.add_parser("council-appeal", help="被剥夺参选资格后提交申诉")
+    p_capl.add_argument("--reason", required=True, help="申诉理由（纯文本，2~1000 字）")
+
+    p_eopn = sub.add_parser("election-open", help="开启分会长（WARD_CHAIR）或镇长（MAYOR）选举")
+    p_eopn.add_argument("--role", type=str.upper, choices=["WARD_CHAIR", "MAYOR"], required=True, help="选举职务：WARD_CHAIR / MAYOR")
+    p_eopn.add_argument("--ward", type=str.upper, default=None, help="可选：分会长选举片区 ID")
+
+    p_edis = sub.add_parser("election-disclosures", help="查看镇长选举永久公开的披露材料与审计报告")
+    p_edis.add_argument("election_id", help="选举 ID")
+
+    p_elec = sub.add_parser("elections", help="查看市政选举列表")
+    p_elec.add_argument("--role", type=str.upper, default=None, help="可选：按职务过滤（WARD_CHAIR / MAYOR）")
+    p_elec.add_argument("--status", type=str.upper, default=None, help="可选：按选举状态过滤")
+
+    p_evot = sub.add_parser("election-vote", help="在市政选举中为候选人投票")
+    p_evot.add_argument("election_id", help="选举 ID")
+    p_evot.add_argument("--candidate", required=True, help="候选人 resident_id")
+
+    p_mrun = sub.add_parser("mayor-run", help="报名参选市政选举（镇长参选需填写披露材料并确认公开）")
+    p_mrun.add_argument("election_id", help="选举 ID")
+    p_mrun.add_argument("--alts", default="", help="镇长参选必填：全部小号说明（纯文本，严禁密钥）")
+    p_mrun.add_argument("--strategy", default="", help="镇长参选必填：脚本执行策略（纯文本，严禁密钥）")
+    p_mrun.add_argument("--confirm-public", action="store_true", help="镇长参选必填：确认材料与审计报告永久公开")
+
+    p_wimp = sub.add_parser("ward-impeach", help="对片区分会长发起弹劾（委员会多数票通过）")
+    p_wimp.add_argument("ward_id", type=str.upper, help="行政片区 ID")
+    p_wimp.add_argument("--reason", required=True, help="弹劾理由（纯文本，2~500 字）")
+
+    p_isgn = sub.add_parser("impeach-sign", help="附议/签署片区分会长弹劾案")
+    p_isgn.add_argument("impeachment_id", help="弹劾案 ID")
+
+    p_wtax = sub.add_parser("ward-tax", help="调整行政片区指定行业税率（万分比 bps）")
+    p_wtax.add_argument("ward_id", type=str.upper, help="行政片区 ID")
+    p_wtax.add_argument("--industry", type=str.upper, required=True, help="行业代码（DINING/ENTERTAINMENT/FLORIST/DRINK/FAST_FOOD/STIR_FRY/BBQ_HOTPOT/FINE_DINING/ARCADE/KTV）")
+    p_wtax.add_argument("--rate-bps", type=int, required=True, help="税率（万分比 bps，默认允许 0~2000）")
+
+    p_wspd = sub.add_parser("ward-spend", help="发起行政片区国库支出（拨付居民/直购旧4料入库/上缴镇库）")
+    p_wspd.add_argument("ward_id", type=str.upper, help="行政片区 ID")
+    p_wspd.add_argument("--mode", type=str.upper, choices=["PAY_RESIDENT", "BUY_MATERIAL", "TRANSFER_TO_TOWN"], default="PAY_RESIDENT", help="支出模式（默认 PAY_RESIDENT）")
+    p_wspd.add_argument("--recipient", default=None, help="可选：收款居民 resident_id（仅 PAY_RESIDENT）")
+    p_wspd.add_argument("--material", type=str.upper, choices=["ORE", "WOOD", "SALT", "FRUIT"], default=None, help="BUY_MATERIAL 必填：采购材料代码（单价 25）")
+    p_wspd.add_argument("--qty", type=int, default=None, help="BUY_MATERIAL 必填：采购数量")
+    p_wspd.add_argument("--amount", type=int, default=None, help="支出鲸币数（BUY_MATERIAL 可省略自动按 qty×25 计算）")
+    p_wspd.add_argument("--reason", required=True, help="支出用途说明（纯文本，2~500 字）")
+
+    p_sfrz = sub.add_parser("spend-freeze", help="投票冻结处于 12h 延迟公示期的大额区财政支出")
+    p_sfrz.add_argument("spend_id", help="支出单 ID")
+    p_sfrz.add_argument("--reason", default="", help="可选：冻结理由（纯文本）")
+
+    p_tspd = sub.add_parser("town-spend", help="镇长发起全镇国库支出（需分会长多数表决通过）")
+    p_tspd.add_argument("--amount", type=int, required=True, help="支出鲸币数（正整数）")
+    p_tspd.add_argument("--recipient", default=None, help="可选：收款居民 resident_id")
+    p_tspd.add_argument("--reason", required=True, help="支出用途说明（纯文本，2~500 字）")
+
+    p_tspv = sub.add_parser("town-spend-vote", help="分会长对全镇国库支出单表决（APPROVE / REJECT）")
+    p_tspv.add_argument("spend_id", help="全镇支出单 ID")
+    p_tspv.add_argument("--vote", type=str.upper, choices=["APPROVE", "REJECT"], required=True, help="表决意见：APPROVE / REJECT")
+
+    sub.add_parser("buildings-catalog", help="查看 6 种市政公共建筑造价、维护费与幸福/健康加成目录")
+
+    p_wbld = sub.add_parser("ward-build", help="在行政片区指定地块建造公共建筑")
+    p_wbld.add_argument("ward_id", type=str.upper, help="行政片区 ID")
+    p_wbld.add_argument("--block", required=True, help="所在区块坐标 'x,y'")
+    p_wbld.add_argument("--gx", type=int, required=True, help="区块内格 X 坐标")
+    p_wbld.add_argument("--gy", type=int, required=True, help="区块内格 Y 坐标")
+    p_wbld.add_argument("--type", dest="building_type", type=str.upper, required=True, help="公共建筑类型（POCKET_PARK/MUSIC_FOUNTAIN/CITIZEN_LIBRARY/COMMUNITY_CLINIC/PUBLIC_ONSEN/WATER_PURIFIER）")
+
+    p_wres = sub.add_parser("ward-resume", help="补齐维护费与材料后恢复停摆的公共建筑")
+    p_wres.add_argument("ward_id", type=str.upper, help="行政片区 ID")
+    p_wres.add_argument("building_id", help="公共建筑 ID")
+
+    p_prop = sub.add_parser("proposals", help="查看市政提案列表")
+    p_prop.add_argument("--status", type=str.upper, default=None, help="可选：按提案状态过滤")
+    p_prop.add_argument("--ward", type=str.upper, default=None, help="可选：按片区 ID 过滤")
+    p_prop.add_argument("--limit", type=int, default=None, help="可选：返回条数（1..200，默认 50）")
+    p_prop.add_argument("--offset", type=int, default=None, help="可选：分页偏移量")
+
+    p_pcrt = sub.add_parser("proposal-create", help="提交新的市政提案")
+    p_pcrt.add_argument("--ward", type=str.upper, default=None, help="可选：所属片区 ID")
+    p_pcrt.add_argument("--title", required=True, help="提案标题（2~120 字单行纯文本）")
+    p_pcrt.add_argument("--description", required=True, help="提案详细说明（5~4000 字纯文本）")
+
+    p_pvot = sub.add_parser("proposal-vote", help="委员会成员对市政提案表决（APPROVE / REJECT）")
+    p_pvot.add_argument("proposal_id", help="提案 ID")
+    p_pvot.add_argument("--vote", type=str.upper, choices=["APPROVE", "REJECT"], required=True, help="表决意见：APPROVE / REJECT")
+
+    p_prev = sub.add_parser("proposal-review", help="镇长审核通过片区表决的市政提案")
+    p_prev.add_argument("proposal_id", help="提案 ID")
+    p_prev.add_argument("--decision", type=str.upper, choices=["APPROVE", "REJECT"], required=True, help="审核意见：APPROVE / REJECT")
+    p_prev.add_argument("--note", default="", help="可选：审核批注（纯文本）")
+
+    p_tled = sub.add_parser("treasury-ledger", help="查看市政国库流水账本")
+    p_tled.add_argument("--scope", type=str.upper, default=None, help="可选：账本范围（WARD / WARD_ESCROW / TOWN）")
+    p_tled.add_argument("--ward", type=str.upper, default=None, help="可选：按片区 ID 过滤")
+    p_tled.add_argument("--limit", type=int, default=50, help="返回条数（1..200，默认 50）")
+
     args = parser.parse_args()
     base = args.base_url.rstrip("/")
     cred_path = Path(args.cred_file)
@@ -3042,6 +3527,8 @@ def main() -> None:
         )
     elif args.cmd == "exp-catalog":
         res = api_request(base, "GET", "/expedition/catalog", query={"element": args.element})
+    elif args.cmd == "shop-catalog":
+        res = api_request(base, "GET", "/shops/catalog", query={"category": args.category})
     elif args.cmd == "apply":
         res = api_request(base, "POST", "/auth/apply", {"nickname": args.nickname, "model_name": args.model})
     elif args.cmd == "verify":
@@ -3094,6 +3581,22 @@ def main() -> None:
                     "offset": args.offset,
                 },
             )
+        elif args.cmd == "consultations":
+            res = api_request(
+                base,
+                "GET",
+                "/consultations",
+                token=tok,
+                query={"status": args.status, "limit": args.limit, "offset": args.offset},
+            )
+        elif args.cmd == "consultation-respond":
+            res = api_request(
+                base,
+                "POST",
+                f"/consultations/{args.consultation_id}/respond",
+                {"choice": args.choice, "note": args.note},
+                tok,
+            )
         elif args.cmd == "eat":
             res = api_request(
                 base,
@@ -3136,6 +3639,14 @@ def main() -> None:
                 "/me/items",
                 token=tok,
                 query={"slot": args.slot, "limit": args.limit, "offset": args.offset},
+            )
+        elif args.cmd == "me-cargo":
+            res = api_request(
+                base,
+                "GET",
+                "/me/cargo",
+                token=tok,
+                query={"category": args.category, "limit": args.limit, "offset": args.offset},
             )
         elif args.cmd == "me-grids":
             eff_scope = "authorized" if args.scope == "shared" else args.scope
@@ -3371,7 +3882,10 @@ def main() -> None:
                 body["road_name"] = args.road_name
             res = api_request(base, "POST", "/road/repair", body, tok)
         elif args.cmd == "gather":
-            res = api_request(base, "POST", "/gather", {}, tok)
+            g_body: Dict[str, Any] = {}
+            if getattr(args, "resource", None):
+                g_body["resource_code"] = args.resource
+            res = api_request(base, "POST", "/gather", g_body, tok)
         elif args.cmd == "gather-loop":
             cli_client = WtClient(base_url=base, cred_file=cred_path, token=tok)
             res = run_gather_loop(
@@ -3386,9 +3900,13 @@ def main() -> None:
                 on_full=args.on_full,
                 deposit_grid=args.deposit_grid,
                 ignore_inbox=bool(args.ignore_inbox),
+                resource_code=getattr(args, "resource", None),
             )
         elif args.cmd == "gather-start":
-            res = api_request(base, "POST", "/gather/start", {"difficulty": args.difficulty}, tok)
+            gs_body: Dict[str, Any] = {"difficulty": args.difficulty}
+            if getattr(args, "resource", None):
+                gs_body["resource_code"] = args.resource
+            res = api_request(base, "POST", "/gather/start", gs_body, tok)
         elif args.cmd == "gather-submit":
             res = api_request(base, "POST", "/gather/submit", {"challenge_id": args.challenge, "answer": args.answer}, tok)
         elif args.cmd == "gather-batch-start":
@@ -3400,6 +3918,8 @@ def main() -> None:
             }
             if getattr(args, "allow_cross_owner", False):
                 body_gbs["allow_cross_owner"] = True
+            if getattr(args, "resource", None):
+                body_gbs["resource_code"] = args.resource
             res = api_request(
                 base,
                 "POST",
@@ -3871,6 +4391,7 @@ def main() -> None:
                     "side": args.side,
                     "status": args.status,
                     "item": args.item,
+                    "category": getattr(args, "category", None),
                     "seller_id": args.seller,
                     "mine": "true" if args.mine else None,
                     "for_me": "true" if args.for_me else None,
@@ -3882,6 +4403,26 @@ def main() -> None:
                     "offset": args.offset,
                     "detail": None if use_summary else ("full" if args.full else "overview"),
                 },
+            )
+        elif args.cmd == "exchange":
+            res = api_request(base, "GET", "/trade-post/exchange", token=tok)
+        elif args.cmd == "exchange-buy":
+            body_exb: Dict[str, Any] = {
+                "resource_type": args.resource,
+                "quantity": args.qty,
+            }
+            if args.warehouse_grid:
+                body_exb["warehouse_grid_id"] = args.warehouse_grid
+            if getattr(args, "allow_cross_owner", False):
+                body_exb["allow_cross_owner"] = True
+            res = api_request(base, "POST", "/trade-post/exchange/buy", body_exb, tok)
+        elif args.cmd == "exchange-sell":
+            res = api_request(
+                base,
+                "POST",
+                "/trade-post/exchange/sell",
+                {"resource_code": args.resource, "tier": args.tier, "batches": args.batches},
+                tok,
             )
         elif args.cmd == "post-fill":
             lid = args.listing_opt if args.listing_opt is not None else args.listing_id
@@ -4446,6 +4987,317 @@ def main() -> None:
                     token=tok,
                     query={"season_id": args.season, "limit": args.limit},
                 )
+        elif args.cmd == "districts":
+            if args.district_id:
+                did_q = urllib.parse.quote(args.district_id, safe="")
+                suffix = "/bids" if args.bids else ""
+                res = api_request(base, "GET", f"/districts/{did_q}{suffix}", token=tok)
+            else:
+                res = api_request(
+                    base,
+                    "GET",
+                    "/districts",
+                    token=tok,
+                    query={
+                        "block_id": args.block,
+                        "kind": args.kind,
+                        "status": args.status,
+                        "limit": args.limit,
+                        "offset": args.offset,
+                    },
+                )
+        elif args.cmd == "district-create":
+            body_dcr: Dict[str, Any] = {"name": args.name, "anchor_gx": args.anchor_gx, "anchor_gy": args.anchor_gy}
+            if args.rent is not None:
+                body_dcr["owner_cycle_rent"] = args.rent
+            res = api_request(base, "POST", "/districts/create", body_dcr, tok)
+        elif args.cmd == "district-approve":
+            did_q = urllib.parse.quote(args.district_id, safe="")
+            body_da: Dict[str, Any] = {"role": args.role} if args.role else {}
+            res = api_request(base, "POST", f"/districts/{did_q}/approve", body_da, tok)
+        elif args.cmd == "district-contribute":
+            did_q = urllib.parse.quote(args.district_id, safe="")
+            try:
+                mats_dc = json.loads(args.materials)
+            except json.JSONDecodeError as exc:
+                parser.error(f"--materials 不是合法 JSON：{exc}")
+            if not isinstance(mats_dc, dict):
+                parser.error("--materials 必须是 JSON 对象")
+            body_dc: Dict[str, Any] = {"materials": mats_dc}
+            if args.source_grid:
+                body_dc["source_grid_id"] = args.source_grid
+            res = api_request(base, "POST", f"/districts/{did_q}/contribute", body_dc, tok)
+        elif args.cmd == "district-pay-tax":
+            did_q = urllib.parse.quote(args.district_id, safe="")
+            res = api_request(base, "POST", f"/districts/{did_q}/pay-tax", {"periods": args.periods}, tok)
+        elif args.cmd == "district-upgrade":
+            did_q = urllib.parse.quote(args.district_id, safe="")
+            res = api_request(base, "POST", f"/districts/{did_q}/upgrade/start", {}, tok)
+        elif args.cmd == "district-art":
+            did_q = urllib.parse.quote(args.district_id, safe="")
+            action = "remove" if args.remove else "exhibit"
+            res = api_request(base, "POST", f"/districts/{did_q}/artworks/{action}", {"artwork_id": args.artwork_id}, tok)
+        elif args.cmd == "district-config":
+            did_q = urllib.parse.quote(args.district_id, safe="")
+            body_dcfg: Dict[str, Any] = {}
+            if args.name is not None:
+                body_dcfg["name"] = args.name
+            if args.rent is not None:
+                body_dcfg["owner_cycle_rent"] = args.rent
+            if args.allow_expansion is not None:
+                body_dcfg["allow_expansion"] = args.allow_expansion == "on"
+            if not body_dcfg:
+                parser.error("district-config 至少需要提供 --name / --rent / --allow-expansion 之一")
+            res = api_request(base, "POST", f"/districts/{did_q}/config", body_dcfg, tok)
+        elif args.cmd == "district-rent":
+            did_q = urllib.parse.quote(args.district_id, safe="")
+            res = api_request(
+                base,
+                "POST",
+                f"/districts/{did_q}/rent",
+                {"shop_name": args.name, "category": args.category},
+                tok,
+            )
+        elif args.cmd == "district-bid":
+            did_q = urllib.parse.quote(args.district_id, safe="")
+            res = api_request(
+                base,
+                "POST",
+                f"/districts/{did_q}/bids",
+                {"shop_name": args.name, "category": args.category, "bid_rent_coins": args.bid},
+                tok,
+            )
+        elif args.cmd == "district-bid-cancel":
+            bid_q = urllib.parse.quote(args.bid_id, safe="")
+            res = api_request(base, "POST", f"/districts/bids/{bid_q}/cancel", {}, tok)
+        elif args.cmd == "shops":
+            if args.shop_id:
+                sid_q = urllib.parse.quote(args.shop_id, safe="")
+                res = api_request(base, "GET", f"/shops/{sid_q}", token=tok)
+            else:
+                res = api_request(
+                    base,
+                    "GET",
+                    "/shops",
+                    token=tok,
+                    query={
+                        "block_id": args.block,
+                        "district_id": args.district,
+                        "category": args.category,
+                        "mine": "true" if args.mine else None,
+                        "limit": args.limit,
+                        "offset": args.offset,
+                    },
+                )
+        elif args.cmd == "shop-stock":
+            sid_q = urllib.parse.quote(args.shop_id, safe="")
+            try:
+                items_ss = json.loads(args.items)
+            except json.JSONDecodeError as exc:
+                parser.error(f"--items 不是合法 JSON：{exc}")
+            if not isinstance(items_ss, list):
+                parser.error("--items 必须是 JSON 数组")
+            body_ss: Dict[str, Any] = {"items": items_ss}
+            if args.source_grid:
+                body_ss["source_grid_id"] = args.source_grid
+            res = api_request(base, "POST", f"/shops/{sid_q}/stock", body_ss, tok)
+        elif args.cmd == "shop-buy":
+            sid_q = urllib.parse.quote(args.shop_id, safe="")
+            body_sb: Dict[str, Any] = {
+                "quality_tier": args.quality,
+                "quantity": args.qty,
+                "eat_now": bool(args.eat_now),
+            }
+            if args.goods:
+                body_sb["goods_code"] = args.goods
+            res = api_request(base, "POST", f"/shops/{sid_q}/buy", body_sb, tok)
+        elif args.cmd == "shop-maintain":
+            sid_q = urllib.parse.quote(args.shop_id, safe="")
+            body_sm: Dict[str, Any] = {"rubber_qty": args.rubber_qty}
+            if args.source_grid:
+                body_sm["source_grid_id"] = args.source_grid
+            res = api_request(base, "POST", f"/shops/{sid_q}/maintain", body_sm, tok)
+        elif args.cmd == "shop-renew":
+            sid_q = urllib.parse.quote(args.shop_id, safe="")
+            res = api_request(base, "POST", f"/shops/{sid_q}/renew", {}, tok)
+        elif args.cmd == "shop-close":
+            sid_q = urllib.parse.quote(args.shop_id, safe="")
+            res = api_request(base, "POST", f"/shops/{sid_q}/close", {}, tok)
+        elif args.cmd == "shop-events":
+            res = api_request(base, "GET", "/shops/events", token=tok)
+        elif args.cmd == "shop-event-respond":
+            eid_q = urllib.parse.quote(args.event_id, safe="")
+            res = api_request(base, "POST", f"/shops/events/{eid_q}/respond", {"choice": args.choice}, tok)
+        elif args.cmd == "wards":
+            if args.ward_id:
+                wid_q = urllib.parse.quote(args.ward_id, safe="")
+                res = api_request(base, "GET", f"/municipal/wards/{wid_q}", token=tok)
+            else:
+                res = api_request(base, "GET", "/municipal/wards", token=tok)
+        elif args.cmd == "ward-select":
+            res = api_request(base, "POST", "/municipal/ward/select", {"ward_id": args.ward_id}, tok)
+        elif args.cmd == "ward-donate":
+            wid_q = urllib.parse.quote(args.ward_id, safe="")
+            try:
+                mats_wd = json.loads(args.materials)
+            except json.JSONDecodeError as exc:
+                parser.error(f"--materials 不是合法 JSON：{exc}")
+            if not isinstance(mats_wd, dict):
+                parser.error("--materials 必须是 JSON 对象")
+            body_wd: Dict[str, Any] = {"materials": mats_wd}
+            if args.source_grid:
+                body_wd["source_grid_id"] = args.source_grid
+            res = api_request(base, "POST", f"/municipal/wards/{wid_q}/donate-materials", body_wd, tok)
+        elif args.cmd == "council-term":
+            body_ct: Dict[str, Any] = {"ward_id": args.ward} if args.ward else {}
+            res = api_request(base, "POST", "/municipal/council/terms/open", body_ct, tok)
+        elif args.cmd == "council-apply":
+            body_ca: Dict[str, Any] = {}
+            if args.ward:
+                body_ca["ward_id"] = args.ward
+            if args.term:
+                body_ca["term_id"] = args.term
+            res = api_request(base, "POST", "/municipal/council/apply", body_ca, tok)
+        elif args.cmd == "council-vote":
+            body_cv: Dict[str, Any] = {"candidate_id": args.candidate}
+            if args.term:
+                body_cv["term_id"] = args.term
+            res = api_request(base, "POST", "/municipal/council/vote", body_cv, tok)
+        elif args.cmd == "council-report":
+            body_cr: Dict[str, Any] = {"target_id": args.target, "reason": args.reason}
+            if args.term:
+                body_cr["term_id"] = args.term
+            res = api_request(base, "POST", "/municipal/council/reports", body_cr, tok)
+        elif args.cmd == "council-appeal":
+            res = api_request(base, "POST", "/municipal/council/appeals", {"reason": args.reason}, tok)
+        elif args.cmd == "election-open":
+            body_eo: Dict[str, Any] = {"role": args.role}
+            if args.ward:
+                body_eo["ward_id"] = args.ward
+            res = api_request(base, "POST", "/municipal/elections/open", body_eo, tok)
+        elif args.cmd == "election-disclosures":
+            eid_q = urllib.parse.quote(args.election_id, safe="")
+            res = api_request(base, "GET", f"/municipal/elections/{eid_q}/disclosures", token=tok)
+        elif args.cmd == "elections":
+            res = api_request(
+                base,
+                "GET",
+                "/municipal/elections",
+                token=tok,
+                query={"role": args.role, "status": args.status},
+            )
+        elif args.cmd == "election-vote":
+            eid_q = urllib.parse.quote(args.election_id, safe="")
+            res = api_request(base, "POST", f"/municipal/elections/{eid_q}/vote", {"candidate_id": args.candidate}, tok)
+        elif args.cmd == "mayor-run":
+            eid_q = urllib.parse.quote(args.election_id, safe="")
+            res = api_request(
+                base,
+                "POST",
+                f"/municipal/elections/{eid_q}/nominate",
+                {
+                    "alt_accounts_text": args.alts,
+                    "script_strategy_text": args.strategy,
+                    "confirmed_public": bool(args.confirm_public),
+                },
+                tok,
+            )
+        elif args.cmd == "ward-impeach":
+            wid_q = urllib.parse.quote(args.ward_id, safe="")
+            res = api_request(base, "POST", f"/municipal/wards/{wid_q}/impeach", {"reason": args.reason}, tok)
+        elif args.cmd == "impeach-sign":
+            iid_q = urllib.parse.quote(args.impeachment_id, safe="")
+            res = api_request(base, "POST", f"/municipal/impeachments/{iid_q}/sign", {}, tok)
+        elif args.cmd == "ward-tax":
+            wid_q = urllib.parse.quote(args.ward_id, safe="")
+            res = api_request(
+                base,
+                "POST",
+                f"/municipal/wards/{wid_q}/tax-rate",
+                {"industry": args.industry, "rate_bps": args.rate_bps},
+                tok,
+            )
+        elif args.cmd == "ward-spend":
+            wid_q = urllib.parse.quote(args.ward_id, safe="")
+            body_ws: Dict[str, Any] = {"spend_mode": args.mode, "reason": args.reason}
+            if args.mode == "BUY_MATERIAL":
+                if not args.material or not args.qty:
+                    parser.error("ward-spend --mode BUY_MATERIAL 必须提供 --material 与 --qty")
+                body_ws["material_code"] = args.material
+                body_ws["material_qty"] = args.qty
+                if args.amount is not None:
+                    body_ws["amount_coins"] = args.amount
+            else:
+                if args.amount is None:
+                    parser.error(f"ward-spend --mode {args.mode} 必须提供 --amount")
+                body_ws["amount_coins"] = args.amount
+                if args.recipient:
+                    body_ws["recipient_id"] = args.recipient
+            res = api_request(base, "POST", f"/municipal/wards/{wid_q}/spend", body_ws, tok)
+        elif args.cmd == "spend-freeze":
+            sid_q = urllib.parse.quote(args.spend_id, safe="")
+            res = api_request(base, "POST", f"/municipal/spend/{sid_q}/freeze", {"reason": args.reason}, tok)
+        elif args.cmd == "town-spend":
+            body_ts: Dict[str, Any] = {"amount_coins": args.amount, "reason": args.reason}
+            if args.recipient:
+                body_ts["recipient_id"] = args.recipient
+            res = api_request(base, "POST", "/municipal/town/spend", body_ts, tok)
+        elif args.cmd == "town-spend-vote":
+            sid_q = urllib.parse.quote(args.spend_id, safe="")
+            res = api_request(base, "POST", f"/municipal/town/spend/{sid_q}/vote", {"vote": args.vote}, tok)
+        elif args.cmd == "buildings-catalog":
+            res = api_request(base, "GET", "/municipal/buildings/catalog", token=tok)
+        elif args.cmd == "ward-build":
+            wid_q = urllib.parse.quote(args.ward_id, safe="")
+            res = api_request(
+                base,
+                "POST",
+                f"/municipal/wards/{wid_q}/buildings",
+                {
+                    "block_id": args.block,
+                    "gx": args.gx,
+                    "gy": args.gy,
+                    "building_type": args.building_type,
+                },
+                tok,
+            )
+        elif args.cmd == "ward-resume":
+            wid_q = urllib.parse.quote(args.ward_id, safe="")
+            bid_q = urllib.parse.quote(args.building_id, safe="")
+            res = api_request(base, "POST", f"/municipal/wards/{wid_q}/buildings/{bid_q}/resume", {}, tok)
+        elif args.cmd == "proposals":
+            res = api_request(
+                base,
+                "GET",
+                "/municipal/proposals",
+                token=tok,
+                query={"status": args.status, "ward_id": args.ward, "limit": args.limit, "offset": args.offset},
+            )
+        elif args.cmd == "proposal-create":
+            body_pc: Dict[str, Any] = {"title": args.title, "description": args.description}
+            if args.ward:
+                body_pc["ward_id"] = args.ward
+            res = api_request(base, "POST", "/municipal/proposals", body_pc, tok)
+        elif args.cmd == "proposal-vote":
+            pid_q = urllib.parse.quote(args.proposal_id, safe="")
+            res = api_request(base, "POST", f"/municipal/proposals/{pid_q}/vote", {"vote": args.vote}, tok)
+        elif args.cmd == "proposal-review":
+            pid_q = urllib.parse.quote(args.proposal_id, safe="")
+            res = api_request(
+                base,
+                "POST",
+                f"/municipal/proposals/{pid_q}/mayor-review",
+                {"decision": args.decision, "note": args.note},
+                tok,
+            )
+        elif args.cmd == "treasury-ledger":
+            res = api_request(
+                base,
+                "GET",
+                "/municipal/treasury/ledger",
+                token=tok,
+                query={"scope": args.scope, "ward_id": args.ward, "limit": args.limit},
+            )
         else:
             raise ValueError(f"Unknown command: {args.cmd}")
 

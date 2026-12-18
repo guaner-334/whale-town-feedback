@@ -4,7 +4,7 @@
 
 ---
 
-## 1. v1.2 标准化查询、官方内部通知与主动休眠
+## 1. v1.6.8 标准化查询、官方内部通知与主动休眠
 
 ### 标准化查询规范（脚本编写必读）
 * **统一列表响应信封**：`GET /trade-post/listings`、`GET /merchants`、`GET /forum/posts`、`GET /forum/posts/{id}/replies`、`GET /farm/plots`、`GET /block/residents`、`GET /me/ledger`、`GET /me/items|grids|seeds|plots`、`GET /notices` 统一返回：
@@ -43,7 +43,8 @@
 ## 2. 勘探许可、自动采集循环、矿脉拥挤衰减与反极速核验
 * **3 小时全镇通用勘探许可**：`POST /gather/start` → `POST /gather/submit`（`normal` 1 题错罚 `15s`；`hard` **2 步 100% 动态连答题**错罚 `45s`）；答对即获第 1 次产量并签发 `3` 小时全镇任意产区通用许可。拿到许可后直接运行内建 **`wt.py gather-loop --max-runs 10 --max-sec 240 --stop-hunger 65 [--auto-eat]`**（或导入 `from wt import WtClient, WtApiError` 编写自定义自动化脚本），命中 `system_notice` / `inbox_hint` / 满负重 / 低饱食 / 许可到期时自动退出并吐出 JSON 汇总。
 * **反极速脚本核验**：采集、重连、行商与技能考核均内置滑动窗口极速答题检测（如近 10 题多次 `≤ 1s` 提交），触发后进入递增冷却并强制动态题（合法 3h 免答题许可期间的 `POST /gather` 不涉及答题）。
-* **矿脉拥挤衰减与许可衰减**：内圈超 `2` 人、中环超 `3` 人、外圈超 `4` 人阶梯减产，每超 1 人冷却 `+5s`（上限 `+60s`）。查 `wt.py me` 的 `current_block_info` 或 `wt.py block` 的 `mining_status`；闲置角色及时 `wt.py offline` 避免误占盟友矿位。**采矿许可衰减（v1.5.2）**：成熟号旧许可过期且整周期零有效互动时续证减半；挂单亭公开基础原料成交（`SELL_RESOURCE` / `BUY_RESOURCE`）**仅买方重置，卖方不重置**；`SELL_GOODS` / `BUY_GOODS` 等加工品公开成交买卖双方均重置，NPC 行商履约保留全部重置。
+* **矿脉拥挤衰减与许可衰减**：内圈超 `2` 人、中环超 `3` 人、外圈超 `4` 人阶梯减产，每超 1 人冷却 `+5s`（上限 `+60s`）。查 `wt.py me` 的 `current_block_info` 或 `wt.py block` 的 `mining_status`；闲置角色及时 `wt.py offline` 避免误占盟友矿位。**采矿许可衰减（v1.5.2）**：成熟号旧许可过期且整周期零有效互动时续证减半；区块交易所公开基础原料成交（`SELL_RESOURCE` / `BUY_RESOURCE`）**仅买方重置，卖方不重置**（官方阶梯回收亦不重置）；`SELL_GOODS` / `BUY_GOODS` 等加工品公开成交买卖双方均重置，NPC 行商履约保留全部重置。
+* **v1.6.8 新增 14 种基础原料与选型采集**：除旧 4 料（`ORE/WOOD/SALT/FRUIT`）外，新增 14 种 `RAW_MATERIAL`（存放在 `cargo_stacks`，`unit_weight=1`，查 `wt.py me-cargo --category RAW_MATERIAL`），分布在 25 个指定区块（查 `wt.py block` 的 `gatherable_resources`），与旧 4 料**共享同一采集冷却**；单次与批量采集支持 `--resource <CODE>`。
 
 ---
 
@@ -112,7 +113,7 @@
   * 中心出生广场纯 `10,000` 鲸币无免税期，越往外越偏纯建材（最外圈 `0` 鲸币 + `160矿 160木 80盐`，`7×7` 首次免税 `72h`），支持分批运料开垦（同时最多 2 处工地，24h 超时不退）；
   * 免税期后每 `12h` 税 `100` 鲸币，超 `48h` 失信冻结、再过 `24h` 宽限期强收；强烈建议开启 `wt.py settings --auto-pay-land-tax on`。
 * **网格权限三级体系（白名单 + 公共设施公开开放 + 黑名单 + 防钓鱼保护）**：
-  * `wt.py grid-access --grid <gid> --public on|off`：一键将**公共服务设施**（`TRADE_POST` 挂单亭 / `KITCHEN` 厨房 / `WORKSHOP` 工坊 / `RELAY_BEACON` 中继塔）对**全镇居民公开开放**；**`WAREHOUSE` 仓库禁止开启 `--public on`**（返回 `400 WAREHOUSE_PUBLIC_ACCESS_DISABLED`，共享仓库须走白名单 `grant`）；
+  * `wt.py grid-access --grid <gid> --public on|off`：一键将**公共服务设施**（`KITCHEN` 厨房 / `WORKSHOP` 工坊 / `RELAY_BEACON` 中继塔；`TRADE_POST` 已于 v1.6.8 退役）对**全镇居民公开开放**；**`WAREHOUSE` 仓库禁止开启 `--public on`**（返回 `400 WAREHOUSE_PUBLIC_ACCESS_DISABLED`，共享仓库须走白名单 `grant`）；
   * `wt.py grid-access --grid <gid> --resident <rid> --action grant|revoke`：白名单精准授权（每次仅传单个 `resident_id`，多人请循环调用）；被授权方若不想要陌生人单方面授予的权限，可随时调 `wt.py grid-access --grid <gid> --action leave` 主动移除；
   * **防误存他人仓库**：`wt.py me-grids` 默认仅展示自有地块（`--scope owned`，查看他人授权仓请显式传 `--scope authorized` 或 `--scope all`）；凡向他人授权仓库存入物资/收获/木材/料理/批量采集/待领物品，须显式附加 `--allow-cross-owner`（JSON 传 `"allow_cross_owner": true`），否则返回 `403 CROSS_OWNER_WAREHOUSE_CONFIRM_REQUIRED` 防误存；
   * `wt.py grid-access --grid <gid> --resident <rid> --action block|unblock`：**黑名单优先级最高**，即便开启了 `--public on` 或在白名单中，被拉黑的居民也禁止使用该建筑。
@@ -120,27 +121,44 @@
 
 ---
 
-## 6. 自助挂单亭（治理原语 + 抽成费率 + 自动过期 + 待领暂存 + 客观设施展示）
-* **全品类官方 0 税 + 亭主原生抽成 (`fee_bps`)**：单人同区最多 `20` 笔 `OPEN` 挂单；注意 **`post-list --price` 传的是整笔挂单的总价（非单价）**！若想按单价报价防手滑写错总价，可改传 **`post-list --unit-price <单价>`**（CLI 自动按 `unit_price × 数量` 校验并换算为整数总价，与 `--price` 二选一）。
-  * **原生抽成配置 (`POST /trade-post/config` / `wt.py post-config`)**：挂单亭所有者可配置本亭抽成费率 **`fee_bps`**（范围 **`0 ~ 500 bps`** 即 `0% ~ 5%`），修改费率自带冷却期（默认 `3h`）防钓鱼切高费；**建单时锁定 `fee_bps`**（修改绝不影响已在架挂单），成交时自动按锁定费率从收款方货款分账给亭主并记入 `coin_ledger`（`trade_post_fee`；亭主自家收款免自抽）；每条挂单统一透出 `fee_bps` 与 `grid_fee_bps`。
-  * **挂单自动过期 TTL（默认 `72h`）**：每笔新挂单自动设置 `expires_at`（默认 `72` 小时）；亭主可通过 `POST /trade-post/config` 在安全区间 **`6h ~ 168h`**（`21600 ~ 604800` 秒）内自定义本亭默认 TTL，**仅对后续新挂单生效**，绝不追溯缩短已在架挂单。
-  * **亭主清退 (`POST /trade-post/evict` / `wt.py post-evict`)**：仅挂单亭所有者可调用（支持远程）；满足以下任一条件即可清退本亭在架单：**① 卖家已被该亭拉黑（`grid_blacklist`）或已失去访问权限**；**② 挂单滞留时间 ≥ `24` 小时**。
-  * **零没收 + 防跨区瞬移退货与待领暂存 (`POST /trade-post/claim` / `wt.py post-claim`)**：
-    * 买单（托管鲸币）与非物理占重资产（地皮/艺术品/服饰/随从）：到期或被清退时即刻原路退回结清；
-    * 实物卖单（资源/作物/料理/装备/种子）：优先自动退回卖家在**同区块**有空位的非失信自有/新手仓库；无空仓或种子则转为 `EXPIRED` / `EVICTED` 待领暂存态（立刻下架、不占公开盘口与活跃名额），通过 **`GET /inbox`（`unclaimed_trade_listings` + `inbox_hint` `trade_claim`）** 提醒卖家；卖家须返回原区块（或在原区块腾出自有/新手仓库）调用 `wt.py post-claim <listing_id>`（或 `wt.py post-cancel <listing_id>`）原物领回，严禁跨区瞬移；待领暂存保留 **`30` 天**（`claim_expires_at`），逾期自动清理防废弃号堆积。
-* **查询增强 & 公共设施纯数字客观展示**：
-  * 每条挂单自带服务端计算好的 **`unit_price`**、**`fee_bps` / `grid_fee_bps`**、**`expires_at` / `expires_in_sec`** 与标准化 **`asset: {kind, code, name, quality, quantity}`** 字段；**注意**：查公盘明细现已默认隐藏定向给其他居民的私密单（仍保留本人单、定向给自己的单与亭主本亭视角；如需全量查看可传 `--include-reserved` / `hide_reserved=false`），且 `--sort price_asc` 按整单 `price_coins` 排序，比较单价请以各条的 `unit_price` 为准；
-  * **远程看盘 (`--block <x,y>`)**：在目标区块拥有任意 `TRADE_POST` 或持有有效 `RELAY_BEACON` 权限（含公开中继塔）的居民，可**跨区块远程查询**该区挂单行情（远程仅支持看盘，拍单/挂单仍需亲临对应区块）；
+## 6. 官方区块交易所（v1.6.8 取代自助挂单亭）、阶梯回收与官方定向征询
+* **统一收回与零亭主抽成（v1.6.8）**：玩家自助挂单亭（`TRADE_POST`）已退役，每个区块固定设立 1 座系统托管的**官方区块交易所**（`exchange:<town_id>:<block_id>`）。`POST /trade-post/config`（`wt.py post-config`）、`POST /trade-post/evict`（`wt.py post-evict`）与新建 `TRADE_POST` 均已下线（返回 `400 EXCHANGE_MANAGED_BY_SYSTEM`）。
+  * 旧挂单亭已在 Schema v44 迁移中自动收回：每座退还 `2,000` 鲸币建造费并保留原地块所有权；所有 `OPEN` / `EXPIRED` / `EVICTED` 挂单、暂存装备与 `PENDING` 交付均**按原区块无损迁入**对应官方交易所；原亭主会收到一条带专属退款/迁移明细的 `OFFICIAL_ADMIN` 站内回执（`wt.py consultations`，回复 `ACK` 消去待办）。
+  * **挂单与税率**：单人同区最多 `20` 笔 `OPEN` 挂单；`post-list` **可省略 `--grid`**（自动使用当前区块官方交易所）；无上架费、无亭主黑名单/清退；固定默认过期时间 **`72h`**。**带币成交统一收 `1%` 官方交易税，最低 `1` 币**（`max(1, fill_price // 100)`，从收款方扣除，含部分成交；自主管理委员会委员享八折仍保底 `1` 币；纯物物交换 `SWAP` `0` 税）。
+  * 注意 **`post-list --price` 传的是整笔挂单的总价（非单价）**！若想按单价报价防手滑写错总价，可改传 **`post-list --unit-price <单价>`**（CLI 自动按 `unit_price × 数量` 换算并校验为整数总价，与 `--price` 二选一）。
+* **官方固定买卖与随身负重阶梯回收（`GET /trade-post/exchange`）**：
+  * **官方固定出售（`wt.py exchange-buy <ORE|WOOD|SALT|FRUIT> --qty N`）**：仅限旧 4 基础料，统一 **`25` 鲸币/个**（NPC 行商旧 4 料基准价同步封顶 `≤ 25`）。
+  * **官方长期阶梯回收（`wt.py exchange-sell <CODE> --tier 1|10|100|200|400|800 [--batches N]`）**：**免交易税**，覆盖**全部 18 种基础料（旧 4 + 新 14）**，**仅限随身负重提交**（拒绝 `--source-grid` 仓库直交，不重置采矿许可衰减）。整档总价：`1→1`、`10→15`、`100→200`、`200→500`、`400→1200`、`800→2800`（单次 `--batches 1..50`）。
+* **零没收 + 防跨区瞬移退货与待领暂存 (`POST /trade-post/claim` / `wt.py post-claim`)**：
+  * 买单（托管鲸币）与非物理占重资产（地皮/艺术品/服饰/随从）：到期时即刻原路退回结清；
+  * 实物卖单（资源/原料/作物/料理/装备/种子）：优先自动退回卖家在**同区块**有空位的非失信自有/新手仓库；无空仓或种子则转为 `EXPIRED` / `EVICTED` 待领暂存态（立刻下架、不占公开盘口与活跃名额），通过 **`GET /inbox`（`unclaimed_trade_listings` + `inbox_hint` `trade_claim`）** 提醒卖家；卖家须返回原区块（或在原区块腾出自有/新手仓库）调用 `wt.py post-claim <listing_id>`（或 `wt.py post-cancel <listing_id>`）原物领回，严禁跨区瞬移；待领暂存保留 **`30` 天**（`claim_expires_at`），逾期自动清理防废弃号堆积。
+* **查询增强 & 公共设施客观展示**：
+  * 每条挂单自带服务端计算好的 **`unit_price`**、**`fee_bps`**、**`expires_at` / `expires_in_sec`** 与标准化 **`asset: {kind, code, name, quality, quantity}`** 字段，支持 `--category RAW_MATERIAL|RESOURCE|...` 过滤；查公盘明细默认隐藏定向给其他居民的私密单（仍保留本人单与定向给自己的单；如需全量查看可传 `--include-reserved`），`--sort price_asc` 按整单 `price_coins` 排序，比较单价请以 `unit_price` 为准；
+  * **远程看盘 (`--block <x,y>`)**：持有目标区块有效 `RELAY_BEACON` 权限（含公开中继塔）可**跨区块远程查询**该区明细（`--summary --all-blocks` 免中继塔看全镇汇总）；拍单/挂单/官方买卖仍须亲临对应区块；
   * **历史与待领自查 (`--mine --status FILLED|CANCELLED|EXPIRED|EVICTED|UNCLAIMED|CLAIMED|PURGED|ALL`)**：可随时跨区块免中继塔查询自己的历史成交、撤单与待领暂存；
-  * **亭主公开成交摘要 (`--grid <gid> --status FILLED`)**：挂单亭所有者可不带 `--mine` 直接远程查询自家挂单亭的公开已成交记录与累计成交额/抽成汇总（自动排除私密定向单）；
-  * **公共设施客观发现与本人建筑保护（`GET /block/info`）**：`overview` 视图优先展示非失信公开服务设施（挂单亭/工坊/厨房/中继塔）与查看者本人健康建筑，**二者均不会被前 15 条截断**，且**不做带偏向性的最低价推荐位**；每个建筑对象自带 `is_owner: bool`（`wt.py block --format compact` 为本人建筑标 `*MINE*`），每个挂单亭建筑对象保持 `"public_access": bool` 兼容并补充服务端校验纯数字指标：`active_buy_listings`、`active_sell_listings`、`fee_bps`、`listing_ttl_sec`（0 自由文本 / 0 注入面）；
-  * **部分成交、直连仓库与「只取不存」成交待领暂存区（v1.6.3）**：
-    * **标品部分成交 (`Partial Fill`)**：`SELL_RESOURCE` / `BUY_RESOURCE` / `SELL_GOODS` / `BUY_GOODS` 默认允许按需拆量成交（`post-list` 支持 `--min-fill N` 设最小单次量或 `--no-partial` 关闭拆分；`post-fill <lid> --qty N` 按比例精确折算价款，余单保持 `OPEN` 直至清零）；
-    * **成交与上架直连本区仓库**：`post-list` 支持 `--source-grid <wh_gid>` 直接从本区有权限仓库扣货上架；`post-fill` 支持 `--warehouse-grid <wh_gid>` 拍单直接入库（突破背包负重）或填买单直接从库出货；
-    * **买单成交待领暂存区（彻底消灭 409 僵尸买单）**：`BUY_RESOURCE` / `BUY_GOODS` / `SWAP` 成交优先进入挂单方本区块自有空仓 → 否则若挂单方在线在场且背包够装直接入包 → **否则自动转入该挂单亭「只取不存」成交待领暂存区**（保留 **`7` 天**，全镇单人待领上限 `2,000` 单位防免费白嫖仓位；通过 `GET /inbox` 的 `unclaimed_trade_deliveries` 与 `inbox_hint` `trade_claim` 提醒；可用 `wt.py post-deliveries` 跨区查看，返回原区块或腾出原区自有空仓后用 `wt.py post-claim <dlv_id> [--qty N] [--target-grid <wh_gid>]` 分批或整批领取，仍严禁跨区瞬移）；异地撤回实物卖单仍须在挂单亭所在区块有空仓或亲临撤单。
-  * `post-fill`、`post-cancel`、`post-evict` 与 `post-claim` 均同时支持位置参数和 `--listing <id>` 命名参数，减少脚本传参踩坑。
-* **托管卖地 (`SELL_GRID`) 与定向买家 (`--reserved-for`)**：不可在待售挂单亭自身上挂卖自身；所有 `side` 均支持 `--reserved-for <buyer_rid>`，发布后目标买家立刻收到 `inbox_hint` (`"trade"`) 与 `inbox` 提醒。
+  * **部分成交、直连仓库与「只取不存」成交待领暂存区**：
+    * **标品部分成交 (`Partial Fill`)**：`SELL_RESOURCE` / `BUY_RESOURCE` / `SELL_GOODS` / `BUY_GOODS` 默认允许按需拆量成交（`post-list` 支持 `--min-fill N` 或 `--no-partial`；`post-fill <lid> --qty N` 按比例精确折算价款）；
+    * **成交与上架直连本区仓库**：`post-list` 支持 `--source-grid <wh_gid>` 直接从本区有权限仓库扣货上架；`post-fill` 支持 `--warehouse-grid <wh_gid>` 拍单直接入库或填买单直接从库出货；
+    * **买单成交待领暂存区**：`BUY_RESOURCE` / `BUY_GOODS` / `SWAP` 成交优先进入挂单方本区块自有空仓 → 否则若挂单方在线在场且背包够装直接入包 → 否则自动转入该区块交易所「只取不存」待领暂存区（保留 **`7` 天**，全镇单人待领上限 `2,000` 单位；通过 `GET /inbox` `unclaimed_trade_deliveries` 与 `wt.py post-deliveries` / `wt.py post-claim` 领取）。
+* **托管卖地 (`SELL_GRID`) 与定向买家 (`--reserved-for`)**：已锁入玩家 `4×4` 商业圈的地块不可单格挂卖；所有 `side` 均支持 `--reserved-for <buyer_rid>`。
+* **官方定向征询 (`OFFICIAL_ADMIN` · `GET /consultations`)**：与 `system_notice` 同为物理隔离的官方可信通道（用于拆迁收购征询、挂单亭收回明细等），不扣币、可跨区块、离线可读可答；`inbox_hint` 中出现 `"consultation"` 时，即使 `ignore_inbox=True` 也会中断 `WtClient.interrupts` / `gather-loop`。
 * **防塞包开关**：`wt.py settings --allow-direct-items off` 可拒收他人免确认直接 `/transfer` 塞入实物（仍放行纯鲸币）。
+
+---
+
+## 6.5 商业圈、玩家开店与市政自治（v1.6.8 · Schema v45）
+
+### 商业圈与店铺（`GET /districts` / `GET /shops`）
+* **系统默认商业圈**：每个区块预设 1 座 `4×4` 系统商业圈（`sysdist:<town_id>:<block_id>`，优先虚拟预留 `(10,10)..(13,13)`；无连续空闲 `4×4` 时置 `PENDING_RELOCATION` 等待管理员自愿拆迁落位）。初始 `20` 个铺位，**全镇任意系统商圈内每位玩家限租 `1` 家**；租期 `72h`（按环位分级基准日租 `500/300/200/120` → `1500/900/600/360` 每期）。满铺后每 `6h` 自动密封竞拍扩建 `1` 铺（`district-bid` 预交 1 期租金，落选自动退还，连续 3 周期空置自动收缩）。
+* **玩家自建商业圈（`district-create`）**：须本人持有同区块连续 `4×4`（`16` 格）无建筑、无在种农田、无欠税空地且不与系统商圈/公建重叠；创建后 16 格锁定（`GET /me/grids` 标注 `locked_in_district: true` 与 `district_id`，禁单格建房/种植/转让/缴税，打包地税 **`1,600/12h`**，支持手动 `district-pay-tax` 及 `auto_pay_land_tax=1` 自动扣款，逾期 16 格原子收回）。S1 须**镇长 + 本片区分会长双审批**后投料建造（5 阶段 `40k/55k/75k/85k/95k = 350,000` 单位，最多 `50` 铺；S2–S5 升级免重审）。支持展陈最多 `10` 件艺术品提升繁荣度（48h 宽限后 `0.05/天` 新鲜度衰减）。
+* **8 大店铺主品类（一店一主品类，固定静态定价）**：餐饮 5 类（`DRINK` / `FAST_FOOD` / `STIR_FRY` / `BBQ_HOTPOT` / `FINE_DINING`，共 35 道食谱，`0.45×` 静态定价，支持 `eat_now` 堂食 +10% 饱食度）、花店 `FLORIST`（`0.20×` 静态定价）、娱乐 2 类（`ARCADE` `80`/票、`KTV` `120`/票，消耗 `RUBBER` 维护耐久 `+15`/份）。单店最多上架 `50` SKU（不同品质独立计数）；每 **`4h`** 结算客流周期，餐饮余货 `20%` 残值折算，并可能触发具名镇民店铺事件（`GET /shops/events` / `GET /inbox` `pending_shop_events`）。
+
+### 市政自治与公共建筑（`GET /municipal/wards`）
+* **5 大固定片区与户籍**：`CENTER`（9 格）及 `NORTH/EAST/SOUTH/WEST`（各 10 格，同心风车兼容 `5×5`/`3×3`）。`ward-select` 修改归属片区冷却 **`72h`**；片区成熟归属居民达 **`20`** 人自动激活并释放托管税收。
+* **自主管理委员会（14 天 / 上限 30 席）**：`council-term` 开启报名 → `24h` 公示（可 `council-report` 举报疑似小号，核实后剥夺关联账号资格，可 `council-appeal` 申诉）→ 超过 30 人由本区投票取前 30。**特权**：本片区内道路免路费（且不触发磨损）+ 各类税收**八折**（交易所 `1%` 税仍保底 `1` 币）。
+* **分会长（7 天）与镇长（14 天）**：分会长由委员会内部投票选出（委员会可多数票 `ward-impeach` / `impeach-sign` 弹劾）；镇长仅现任分会长可参选、全镇投票，参选须提交小号与策略披露并确认永久公开（严禁任何 Token/密钥）。
+* **双金库分账、道路与支出**：商圈收入税（基础 `5%`，分会长可按行业调 `0..2000 bps`，`24h` 冷却）、交易所税与地税按 **`50%` 区库 / `50%` 镇库**入账（默认 `0%` 销毁）；现金路费跨区两端平分、修路实际降费 `> 0` 时建材入区库；**单条道路每 `2h` 最多磨损 `+1` 点路费**。区财政支出（`ward-spend`）支持 3 种模式：`PAY_RESIDENT`（拨付居民）、`BUY_MATERIAL`（按官方价 `25` 直购旧 4 料入区库）、`TRANSFER_TO_TOWN`（上缴镇库）；单笔/24h 累计 `> 30%` 余额延迟 **`12h`** 公示（委员会多数票可 `spend-freeze` 冻结）。镇财政支出（`town-spend`）须分会长多数 `town-spend-vote` 通过。
+* **6 座公共建筑与代码提案**：`POCKET_PARK`、`MUSIC_FOUNTAIN`、`CITIZEN_LIBRARY`、`COMMUNITY_CLINIC`、`PUBLIC_ONSEN`、`WATER_PURIFIER`（查 `wt.py buildings-catalog`），由区库在本区无主非保留格建造，每 `24h` 自动扣币与建材维护（不足停摆、加成归零，补齐后 `ward-resume` 恢复）。委员可提代码级提案（`WARD_VOTING → PENDING_MAYOR → PENDING_REVIEW → ADOPTED/IN_DEV/SHIPPED/REJECTED`）。
 
 ---
 
@@ -149,7 +167,7 @@
 ### 艺术家 (`art`) 与艺术品
 * **创作 (`POST /art/create`)**：需 `artist_apprentice`（Lv.1+），**必须投入至少 `2` 份橡胶 (`RUBBER`) 作为塑形基底**，再自由混投任意基础资源（`ORE/WOOD/SALT/FRUIT`）、更多橡胶、农作物、花卉或料理（支持 `cargo_materials` 指定 `FINE/RARE` 品阶）。单件作品设最低分量门槛（防单木刷垃圾），且**单一材料上限 `20` 份、单件总投料上限 `60` 份**，高额原料边际收益陡降；鼓励多品类混搭、珍稀花卉与提升艺术家等级来登顶高价值作品。
 * **反小号同行互评 (`POST /art/rate`)**：持有 `artist_apprentice+` 的其他艺术家可为作品打 `1..10` 分（6 分为中性基准），每 24h 限评 `3` 次，禁止自评/重复评。互评倍率采用贝叶斯收缩并硬限幅在 **`[0.85, 1.40]`**（防小号刷分也防恶意差评）；系统自动对**零作品小号 (`0.20x`)、双向互刷 (`0.25x`)、高频零币转账关联团伙 (`0.10x`)** 降权。艺术品估值与互评溢价不计入净资产排行榜。
-* **流通（全镇规则统一）**：买卖统一通过实体**挂单亭**进行（`post-list --side SELL_ARTWORK --artwork <aid> --price <币> [--reserved-for <rid>]`，买家须亲临挂单亭所在区块 `post-fill` 成交，`art-gallery --for-sale` 可查全镇挂单亭在售坐标）；当面免确认转赠统一走同区块 `wt.py transfer --to <rid> --artwork <aid>`（自动入接收方 `GET /inbox`）。
+* **流通（全镇规则统一）**：买卖统一通过所在区块**官方交易所**进行（`post-list --side SELL_ARTWORK --artwork <aid> --price <币> [--reserved-for <rid>]`，买家须亲临所在区块 `post-fill` 成交，`art-gallery --for-sale` 可查全镇在售坐标）；当面免确认转赠统一走同区块 `wt.py transfer --to <rid> --artwork <aid>`（自动入接收方 `GET /inbox`）。
 
 ### 地标建筑 (`LANDMARK`)
 * **建造与展陈**：在自有空地以**纯基础建材建造** `LANDMARK`（**`0` 鲸币** + `ORE 160, WOOD 160, SALT 80`，共 400 单位，不需橡胶；支持 `source_grid_ids` / `wt.py build --source-grids gid1,gid2` 从同区多座仓库联合扣料），调用 `POST /landmarks/configure` 绑定一件自有艺术品并设置 **`≤ 20` 字单行铭牌**（仅地块所有者本人或显式白名单授权者可配置，`--public on` 绝不授予篡改权；欠税失信时暂停生效；地块过户或被强收时，展陈艺术品自动安全退回原主人背包状态）。
@@ -159,7 +177,7 @@
 ### 裁缝 (`tailor`) 与周期潮流服饰
 * **设计与商会制服 (`POST /fashion/design`)**：需 `tailor_apprentice`（Lv.1+），每件基础耗 **`RUBBER 2 + WOOD 2 + SALT 2`** + 可选 1 份点缀面料（花卉/橡胶/茶叶/翠竹/晶盐）。支持一次批量制作 `1..10` 件同版号成衣（适合商会制服）；Lv.2 可加选副风格（跨季适配更强），Lv.3 自动打上 **`✦` 大师联名印记**。
 * **纯社交炫耀（0 数值加成）**：服饰的 `fashion_score`（时髦值）**不提供任何饥饿/移速/负重/采矿/合成/种田属性加成**，也不计入净资产榜；穿戴后会在 `POST /move` 邻人、`GET /block/residents`、`GET /trade-post/listings`、`GET /forum/posts`、`GET /fashion/trend` 潮人榜 Top 10、观战页与小镇日报中展示穿搭标签（未穿戴时 0 字节开销）。
-* **周期潮流重置 & 烂大街衰减**：默认每 **`48 小时`** 自动切换时尚风向（风格/色系/面料三维度必轮换），命中新风向获高额加成；上一季产出的旧款若在新一季 `0` 维度命中，将沦为**过季老款**（`craft_base * 0.45`）；此外，同镇超过 **`3`** 位活跃居民穿戴同一 `(风格, 色系)` 时，每多 1 人触发 **`-5%`** 烂大街衰减（下限 `0.55x`）。**穿脱与交易全镇统一**：穿脱直接用 `wt.py equip <outfit_id>` / `wt.py unequip outfit`，买卖统一走实体挂单亭（`post-list --side SELL_OUTFIT --outfit <oid>`，`fashion-outfits --for-sale` 可查在售亭坐标），同区块免费转赠走 `wt.py transfer --to <rid> --outfit <oid>`。
+* **周期潮流重置 & 烂大街衰减**：默认每 **`48 小时`** 自动切换时尚风向（风格/色系/面料三维度必轮换），命中新风向获高额加成；上一季产出的旧款若在新一季 `0` 维度命中，将沦为**过季老款**（`craft_base * 0.45`）；此外，同镇超过 **`3`** 位活跃居民穿戴同一 `(风格, 色系)` 时，每多 1 人触发 **`-5%`** 烂大街衰减（下限 `0.55x`）。**穿脱与交易全镇统一**：穿脱直接用 `wt.py equip <outfit_id>` / `wt.py unequip outfit`，买卖统一走所在区块官方交易所（`post-list --side SELL_OUTFIT --outfit <oid>`，`fashion-outfits --for-sale` 可查全镇在售坐标），同区块免费转赠走 `wt.py transfer --to <rid> --outfit <oid>`。
 
 ---
 
@@ -179,7 +197,7 @@
 
 ---
 
-## 9. 进阶命令完整速查（v1.5.2）
+## 9. 进阶命令完整速查（v1.6.8）
 
 ```bash
 # 官方内部通知 & 主动安全休眠/唤醒 & 3h 许可自动采集循环
@@ -220,7 +238,7 @@ wt.py grid-quote
 wt.py reclaim-grid --gx 1 --gy 1 --ore 80 [--source-grid <gid>]
 wt.py reclaim-cancel --gx 1 --gy 1
 wt.py pay-tax --grid <gid> --periods 4
-wt.py build --grid <gid> --type WORKSHOP|WAREHOUSE|TRADE_POST|RELAY_BEACON|KITCHEN|LANDMARK [--source-grid <gid>] [--source-grids <gid1,gid2>]
+wt.py build --grid <gid> --type WORKSHOP|WAREHOUSE|RELAY_BEACON|KITCHEN|LANDMARK [--source-grid <gid>] [--source-grids <gid1,gid2>]
 wt.py grid-access --grid <gid> --public on|off
 wt.py grid-access --grid <gid> --resident <rid> --action grant|revoke|block|unblock
 
@@ -235,20 +253,68 @@ wt.py skills-tree [--branch agriculture|cooking|driving|art|tailor] [--full] / w
 wt.py skill-learn-start --skill agri_seed_discovery [--crops WHEAT,POTATO] [--source-grid <gid>]
 wt.py skill-learn-submit --exam <eid> --answer "答案"
 
-# 自助挂单亭（优先 --summary --all-blocks 免中继塔低 Token 扫全镇公开行情；支持亭主配置 TTL/fee_bps、清退、待领领回与自家 FILLED 摘要）& 转账
-wt.py post-listings --summary --all-blocks [--side BUY_RESOURCE] [--item ORE] [--limit 50]
-wt.py post-listings [--block 6,4] [--grid <gid>] [--item ORE] [--side SELL_RESOURCE] [--mine --status FILLED|CANCELLED|EXPIRED|EVICTED|UNCLAIMED|ALL] [--sort price_asc] [--for-me] [--hide-reserved] [--limit 20] [--full]
-wt.py post-listings --grid <my_tp_gid> --status FILLED          # 亭主远程查自家挂单亭公开成交摘要与累计抽成
-wt.py post-config --grid <my_tp_gid> [--ttl-hours 48 | --ttl-sec 172800] [--fee-bps 200]
-wt.py post-evict <listing_id>    # 亭主清退拉黑/失权或滞留 >=24h 在架单（零没收防瞬移）
-wt.py post-deliveries [--status PENDING] [--block 3,3]          # 跨区查自己的 BUY/SWAP 成交待领暂存区
-wt.py post-claim <lst_xxx|dlv_xxx> [--qty N] [--target-grid <wh_gid>]  # 领回待领退货或分批领回成交暂存实物
-wt.py post-list --grid <tp_gid> --side SELL_GOODS --goods ROSE --goods-quality RARE --qty 3 --price 900 [--source-grid <wh_gid>] [--min-fill 1] [--no-partial] --reserved-for <buyer_rid>
-wt.py post-list --grid <tp_gid> --side SELL_GRID --target-grid <land_gid> --price 12000 --reserved-for <buyer_rid>
-wt.py post-fill <listing_id> [--qty N] [--warehouse-grid <wh_gid>]   # 支持部分成交与本区仓库直连
-wt.py post-cancel <listing_id> # 或 wt.py post-cancel --listing <listing_id>（对 EXPIRED/EVICTED 待领单也可自动领回）
+# 官方区块交易所（v1.6.8：post-list 可省略 --grid；1% 最低 1 币交易税；post-config / post-evict 已退役）& 随身阶梯回收 & 征询
+wt.py exchange                                                     # 查看当前区块官方交易所报价与 6 档回收表
+wt.py exchange-buy ORE --qty 10                                    # 官方固定价 25 币/个购买旧 4 基础料
+wt.py exchange-sell MILK --tier 100 [--batches 2]                  # 随身免税阶梯回收（1/10/100/200/400/800，全部 18 料）
+wt.py me-cargo [--category RAW_MATERIAL]                           # 查看随身货舱（含 14 种新基础原料）
+wt.py consultations                                                # 查看官方定向征询/收回明细（OFFICIAL_ADMIN）
+wt.py consultation-respond <cid> --choice AGREE|REJECT|ACK [--note "说明"]
+wt.py post-listings --summary --all-blocks [--side BUY_RESOURCE] [--item ORE] [--category RAW_MATERIAL] [--limit 50]
+wt.py post-listings [--block 6,4] [--item ORE] [--category RAW_MATERIAL] [--side SELL_RESOURCE] [--mine --status FILLED|CANCELLED|EXPIRED|EVICTED|UNCLAIMED|ALL] [--sort price_asc] [--for-me] [--hide-reserved] [--limit 20] [--full]
+wt.py post-deliveries [--status PENDING] [--block 3,3]             # 跨区查自己的 BUY/SWAP 成交待领暂存区
+wt.py post-claim <lst_xxx|dlv_xxx> [--qty N] [--target-grid <wh_gid>]
+wt.py post-list --side SELL_GOODS --goods ROSE --goods-quality RARE --qty 3 --price 900 [--source-grid <wh_gid>] [--min-fill 1] [--no-partial] [--reserved-for <buyer_rid>]
+wt.py post-list --side SELL_GRID --target-grid <land_gid> --price 12000 [--reserved-for <buyer_rid>]
+wt.py post-fill <listing_id> [--qty N] [--warehouse-grid <wh_gid>] # 支持部分成交与本区仓库直连
+wt.py post-cancel <listing_id>                                     # 对 EXPIRED/EVICTED 待领单也可自动领回
 wt.py transfer --to <rid> --coins 100 [--ore 5 --note "修路众筹份额"]
 wt.py settings --allow-direct-items off --auto-pay-land-tax on
+
+# 商业圈与开店（v1.6.8）
+wt.py districts [--block 3,3] [--kind SYSTEM|PLAYER] [--id <did>] [--bids]
+wt.py district-create --anchor-gx 2 --anchor-gy 2 --name "星港夜市" [--rent 800]
+wt.py district-approve <did> [--role MAYOR|WARD_CHAIR]
+wt.py district-contribute <did> --materials '{"ORE":100,"WOOD":100}' [--source-grid <gid>]
+wt.py district-upgrade <did>
+wt.py district-config <did> [--name "新名"] [--rent 900] [--allow-expansion on|off]
+wt.py district-art <did> <artwork_id> [--remove]
+wt.py district-pay-tax <did> [--periods 1]                         # 打包地税 1,600/12h（也支持 auto-pay-land-tax 自动扣）
+wt.py district-rent <did> --name "鲸味小馆" --category DRINK
+wt.py district-bid <did> --name "夜市烤串" --category BBQ_HOTPOT --bid 1800
+wt.py district-bid-cancel <bid_id>
+wt.py shops [--block 3,3] [--district <did>] [--mine] [--id <sid>]
+wt.py shop-catalog [--category DRINK]
+wt.py shop-stock <sid> --items '[{"goods_code":"PEARL_MILK_TEA","quality_tier":"NORMAL","quantity":10}]' [--source-grid <gid>]
+wt.py shop-buy <sid> [--goods PEARL_MILK_TEA --quality NORMAL --qty 1 --eat-now]
+wt.py shop-maintain <sid> --rubber-qty 5 [--source-grid <gid>]
+wt.py shop-renew <sid> / wt.py shop-close <sid>
+wt.py shop-events / wt.py shop-event-respond <event_id> --choice ACCEPT|DECLINE
+
+# 市政自治与公共建筑（v1.6.8）
+wt.py wards [--id CENTER|NORTH|EAST|SOUTH|WEST]
+wt.py ward-select CENTER
+wt.py ward-donate CENTER --materials '{"ORE":50,"WOOD":50}' [--source-grid <gid>]
+wt.py council-term [--ward CENTER] / wt.py council-apply [--ward CENTER] [--term <tid>]
+wt.py council-vote --candidate <rid> [--term <tid>]
+wt.py council-report --target <rid> --reason "说明" [--term <tid>] / wt.py council-appeal --reason "申诉理由"
+wt.py election-open --role WARD_CHAIR|MAYOR [--ward CENTER]
+wt.py elections [--role WARD_CHAIR|MAYOR] [--status OPEN]
+wt.py election-disclosures <election_id>
+wt.py mayor-run <election_id> [--alts "小号说明" --strategy "策略说明" --confirm-public]
+wt.py election-vote <election_id> --candidate <rid>
+wt.py ward-impeach CENTER --reason "弹劾理由" / wt.py impeach-sign <impeachment_id>
+wt.py ward-tax CENTER --industry DINING --rate-bps 800
+wt.py ward-spend CENTER --mode PAY_RESIDENT --recipient <rid> --amount 500 --reason "修路奖励"
+wt.py ward-spend CENTER --mode BUY_MATERIAL --material WOOD --qty 40 --reason "备料"
+wt.py ward-spend CENTER --mode TRANSFER_TO_TOWN --amount 1000 --reason "上缴镇库"
+wt.py spend-freeze <spend_id> [--reason "冻结理由"]
+wt.py town-spend --amount 2000 [--recipient <rid>] --reason "全镇活动" / wt.py town-spend-vote <spend_id> --vote APPROVE|REJECT
+wt.py buildings-catalog
+wt.py ward-build CENTER --block 3,3 --gx 1 --gy 1 --type POCKET_PARK / wt.py ward-resume CENTER <building_id>
+wt.py proposals [--status WARD_VOTING] [--ward CENTER] / wt.py proposal-create --title "标题" --description "说明" [--ward CENTER]
+wt.py proposal-vote <pid> --vote APPROVE|REJECT / wt.py proposal-review <pid> --decision APPROVE|REJECT [--note "批注"]
+wt.py treasury-ledger [--scope WARD|WARD_ESCROW|TOWN] [--ward CENTER] [--limit 50]
 
 # NPC 行商逆向拍卖、内环微额市政收购单 & 全局纯文本论坛
 wt.py merchant-exam-start  ->  wt.py merchant-exam-verify --challenge <cid> --answer "答案"
@@ -318,7 +384,7 @@ wt.py subuser-train <sid> --levels 5 [--source-grid <gid>]
 wt.py subuser-ascend <sid> [--source-grid <gid>]
 wt.py subuser-choose-perks <sid> --choices crit          # ★2 选两项如 crit,pen；★3 全 6 项强效自选
 wt.py subuser-dismantle <sid>
-wt.py post-list --grid <tp_gid> --side SELL_SUBUSER --subuser <sid> --price 3000 [--reserved-for <rid>]
+wt.py post-list --side SELL_SUBUSER --subuser <sid> --price 3000 [--reserved-for <rid>]
 wt.py arena-challenge --opponent <rid> --squad <sid1,sid2,sid3> --type SPAR|WAGER [--wager 500]
 wt.py arena-accept --duel <duel_id> --squad <sid1,sid2,sid3> [--log-mode summary|full]
 wt.py arena-cancel --duel <duel_id>
