@@ -1252,10 +1252,13 @@ def format_compact_output(
         tiers = " ".join(f"{t.get('quantity')}={t.get('payout_coins')}c({t.get('unit_price')})" for t in d_ex.get("buyback_tiers") or [])
         sell_res = [str(x.get("code") or x.get("resource_type") if isinstance(x, dict) else x) for x in (d_ex.get("official_sell_resources") or [])]
         raw_res = [str(x.get("code") or x.get("goods_code") if isinstance(x, dict) else x) for x in (d_ex.get("buyback_eligible_raw_materials") or [])]
+        bb_lim = d_ex.get("buyback_daily_limit")
+        bb_rem = d_ex.get("buyback_remaining_today")
+        bb_tag = f" quota={bb_rem}/{bb_lim}(reset {_cmp_sec(d_ex.get('buyback_resets_in_sec'))})" if bb_lim else ""
         body = "\n".join([
             f"# exchange {d_ex.get('exchange_id')} @({d_ex.get('block_id')}) b={d_ex.get('active_buy_listings', 0)}/s={d_ex.get('active_sell_listings', 0)} tax={d_ex.get('tax_bps', 100)}bps(min {d_ex.get('min_tax_coins', 1)}c) ttl={_cmp_sec(d_ex.get('listing_ttl_sec'))}",
             f"BUY(25c): {','.join(sell_res)} | SELL(carried,0%tax): {tiers}",
-            f"ME: coins={d_ex.get('coins', '?')}c wt={d_ex.get('used_weight', '?')}/{d_ex.get('max_weight', '?')} max_tier={d_ex.get('max_reachable_buyback_tier', '?')}",
+            f"ME: coins={d_ex.get('coins', '?')}c wt={d_ex.get('used_weight', '?')}/{d_ex.get('max_weight', '?')} max_tier={d_ex.get('max_reachable_buyback_tier', '?')}{bb_tag}",
             f"RAW({len(raw_res)}): {','.join(raw_res)}",
             "CLI: wt.py exchange-buy <ORE|WOOD|SALT|FRUIT> --qty N | wt.py exchange-sell <CODE> --tier <T> [--batches N]",
         ])
