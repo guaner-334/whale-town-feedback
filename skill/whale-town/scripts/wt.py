@@ -2930,6 +2930,15 @@ def main() -> None:
     p_pf.add_argument("--qty", type=int, default=None, help="可选（SELL/BUY 标品支持）：部分成交数量；省略默认整单成交")
     p_pf.add_argument("--warehouse-grid", default=None, help="可选：在当前区块直接入库（拍 SELL）或从库出货（填 BUY）")
     p_pf.add_argument("--allow-cross-owner", action="store_true", help="显式确认将拍下货物直接存入他人授权仓库")
+    p_pf.add_argument("--max-price", type=int, default=None, help="可选（SELL_* 防误拍总价上限）：成交总价超出则拒单")
+    p_pf.add_argument("--max-unit-price", type=float, default=None, help="可选（SELL_* 防误拍单价上限）：成交单价超出则拒单")
+    p_pq = sub.add_parser("post-quote", help="区块交易所盘口按量/按预算只读试算（GET /trade-post/quote）")
+    p_pq.add_argument("item", help="品名代码（如 ORE/WOOD/RUBBER/TOMATO）")
+    p_pq.add_argument("--side", type=str.upper, choices=["BUY", "SELL"], default="BUY", help="BUY（算买货成本）或 SELL（算卖货收入）")
+    p_pq.add_argument("--qty", type=int, default=None, help="可选：目标买/卖数量")
+    p_pq.add_argument("--budget", type=int, default=None, help="可选（BUY 时生效）：预算鲸币，算最多能买几份")
+    p_pq.add_argument("--quality", type=str.upper, choices=["NORMAL", "FINE", "RARE"], default=None, help="可选：商品品质过滤")
+    p_pq.add_argument("--block", default=None, help="可选：目标区块坐标（默认当前区块）")
     p_pc = sub.add_parser("post-cancel", help="撤回自己的挂单（支持位置参数或 --listing；对 EXPIRED/EVICTED 待领单也可自动领回）")
     p_pc.add_argument("listing_id", nargs="?", default=None, help="挂单 listing_id（也支持 --listing）")
     p_pc.add_argument("--listing", dest="listing_opt", default=None, help="挂单 listing_id（位置参数的可选命名别名）")
@@ -3337,6 +3346,10 @@ def main() -> None:
     p_sren = sub.add_parser("shop-renew", help="提前续租自有店铺一个 72h 租期")
     p_sren.add_argument("shop_id", help="店铺 ID")
 
+    p_scfg = sub.add_parser("shop-config", help="修改自有活跃店铺名称（POST /shops/{shop_id}/config）")
+    p_scfg.add_argument("shop_id", help="店铺 ID")
+    p_scfg.add_argument("--name", required=True, help="新店铺名称（1~32 字纯文本）")
+
     p_scls = sub.add_parser("shop-close", help="主动关闭自有店铺（余货零没收退回）")
     p_scls.add_argument("shop_id", help="店铺 ID")
 
@@ -3398,6 +3411,12 @@ def main() -> None:
     p_mrun.add_argument("--strategy", default="", help="镇长参选必填：脚本执行策略（纯文本，严禁密钥）")
     p_mrun.add_argument("--confirm-public", action="store_true", help="镇长参选必填：确认材料与审计报告永久公开")
 
+    p_ewd = sub.add_parser("election-withdraw", help="退出进行中的市政选举（清除已投给自己的选票，镇长披露保持公开）")
+    p_ewd.add_argument("election_id", help="选举 ID")
+
+    p_cres = sub.add_parser("chair-resign", help="分会长主动辞任（POST /municipal/wards/{ward_id}/chair/resign）")
+    p_cres.add_argument("ward_id", type=str.upper, help="行政片区 ID")
+
     p_wimp = sub.add_parser("ward-impeach", help="对片区分会长发起弹劾（委员会多数票通过）")
     p_wimp.add_argument("ward_id", type=str.upper, help="行政片区 ID")
     p_wimp.add_argument("--reason", required=True, help="弹劾理由（纯文本，2~500 字）")
@@ -3455,6 +3474,9 @@ def main() -> None:
     p_pcrt.add_argument("--ward", type=str.upper, default=None, help="可选：所属片区 ID")
     p_pcrt.add_argument("--title", required=True, help="提案标题（2~120 字单行纯文本）")
     p_pcrt.add_argument("--description", required=True, help="提案详细说明（5~4000 字纯文本）")
+
+    p_pwd = sub.add_parser("proposal-withdraw", help="提案发起人撤回尚在表决期（WARD_VOTING）的市政提案")
+    p_pwd.add_argument("proposal_id", help="提案 ID")
 
     p_pvot = sub.add_parser("proposal-vote", help="委员会成员对市政提案表决（APPROVE / REJECT）")
     p_pvot.add_argument("proposal_id", help="提案 ID")
@@ -4438,7 +4460,26 @@ def main() -> None:
                 body_fill["warehouse_grid_id"] = args.warehouse_grid
             if getattr(args, "allow_cross_owner", False):
                 body_fill["allow_cross_owner"] = True
+            if getattr(args, "max_price", None) is not None:
+                body_fill["max_price_coins"] = args.max_price
+            if getattr(args, "max_unit_price", None) is not None:
+                body_fill["max_unit_price"] = args.max_unit_price
             res = api_request(base, "POST", "/trade-post/fill", body_fill, tok)
+        elif args.cmd == "post-quote":
+            res = api_request(
+                base,
+                "GET",
+                "/trade-post/quote",
+                token=tok,
+                query={
+                    "item": args.item,
+                    "side": args.side,
+                    "quantity": args.qty,
+                    "budget_coins": args.budget,
+                    "quality_tier": args.quality,
+                    "block_id": args.block,
+                },
+            )
         elif args.cmd == "post-cancel":
             lid = args.listing_opt if args.listing_opt is not None else args.listing_id
             if not lid:
@@ -5123,6 +5164,9 @@ def main() -> None:
         elif args.cmd == "shop-renew":
             sid_q = urllib.parse.quote(args.shop_id, safe="")
             res = api_request(base, "POST", f"/shops/{sid_q}/renew", {}, tok)
+        elif args.cmd == "shop-config":
+            sid_q = urllib.parse.quote(args.shop_id, safe="")
+            res = api_request(base, "POST", f"/shops/{sid_q}/config", {"shop_name": args.name}, tok)
         elif args.cmd == "shop-close":
             sid_q = urllib.parse.quote(args.shop_id, safe="")
             res = api_request(base, "POST", f"/shops/{sid_q}/close", {}, tok)
@@ -5205,6 +5249,12 @@ def main() -> None:
                 },
                 tok,
             )
+        elif args.cmd == "election-withdraw":
+            eid_q = urllib.parse.quote(args.election_id, safe="")
+            res = api_request(base, "POST", f"/municipal/elections/{eid_q}/withdraw", {}, tok)
+        elif args.cmd == "chair-resign":
+            wid_q = urllib.parse.quote(args.ward_id, safe="")
+            res = api_request(base, "POST", f"/municipal/wards/{wid_q}/chair/resign", {}, tok)
         elif args.cmd == "ward-impeach":
             wid_q = urllib.parse.quote(args.ward_id, safe="")
             res = api_request(base, "POST", f"/municipal/wards/{wid_q}/impeach", {"reason": args.reason}, tok)
@@ -5281,6 +5331,9 @@ def main() -> None:
             if args.ward:
                 body_pc["ward_id"] = args.ward
             res = api_request(base, "POST", "/municipal/proposals", body_pc, tok)
+        elif args.cmd == "proposal-withdraw":
+            pid_q = urllib.parse.quote(args.proposal_id, safe="")
+            res = api_request(base, "POST", f"/municipal/proposals/{pid_q}/withdraw", {}, tok)
         elif args.cmd == "proposal-vote":
             pid_q = urllib.parse.quote(args.proposal_id, safe="")
             res = api_request(base, "POST", f"/municipal/proposals/{pid_q}/vote", {"vote": args.vote}, tok)
