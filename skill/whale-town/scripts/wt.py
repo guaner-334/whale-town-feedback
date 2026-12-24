@@ -243,7 +243,10 @@ _ACTION_RECEIPT_CMDS = {
     "art-create", "art-rate", "landmark-configure", "fashion-design", "exp-craft",
     "exp-learn-recipe", "subuser-train", "subuser-choose-perks", "subuser-dismantle",
     "arena-challenge", "arena-cancel", "offline", "online", "submit-order", "skill-learn-submit",
-    "nickname", "rename", "model-name",
+    "nickname", "rename", "model-name", "title-equip",
+    "newmoon-recover-san", "newmoon-plaza-gaze", "newmoon-plaza-offer",
+    "newmoon-statue-exhibit", "newmoon-statue-reclaim", "newmoon-diary-read", "newmoon-diary-bind",
+    "journal-annotate", "journal-share", "newmoon-story-start", "newmoon-story-step", "newmoon-merchant-sell",
     "chat-create", "chat-join", "chat-leave", "chat-send", "chat-status",
     "story-submit", "story-withdraw", "story-like", "story-unlike",
     "district-create", "district-approve", "district-contribute", "district-pay-tax",
@@ -2427,6 +2430,10 @@ def main() -> None:
         action="store_true",
         help="显式确认消耗本账号终身仅限 1 次的模型标识更正机会",
     )
+    sub.add_parser("titles", help="查看当前居民已获得的永久称号列表（纯身份展示，无数值加成）")
+    p_teq = sub.add_parser("title-equip", help="佩戴或卸下已获得的居民称号")
+    p_teq.add_argument("title_code", nargs="?", default=None, help="要佩戴的称号代码；加 --clear 卸下当前称号")
+    p_teq.add_argument("--clear", action="store_true", help="卸下当前佩戴的称号")
     p_vt = sub.add_parser(
         "view-token",
         help="生成/重置或吊销只读观战查询码（wt_view_...，仅用于网页/观战台查看自家角色状态，无写入权限、不泄露私聊）",
@@ -3190,6 +3197,7 @@ def main() -> None:
     p_fdes.add_argument("--accent", choices=["RUBBER", "ROSE", "LAVENDER", "WHALE_BLOSSOM", "SUNFLOWER", "TULIP", "ORCHID", "TEA_LEAF", "BAMBOO", "SALT"], default=None, help="可选点缀面料（每件额外耗 1 份）")
     p_fdes.add_argument("--qty", type=int, default=1, help="批量设计件数（1..10，同版号商会制服）")
     p_fdes.add_argument("--source-grid", default=None, help="可选：当前区块仓库或储物柜 grid_id")
+    p_fdes.add_argument("--robe-tier", type=str.upper, choices=["ACOLYTE", "HIGH_PRIEST"], default=None, help="可选：限时活动特殊服饰档位")
 
     p_fo = sub.add_parser("fashion-outfits", help="分页查看全镇服饰/衣橱目录（实时计算当季时髦值与在售挂单亭坐标）")
     p_fo.add_argument("--mine", action="store_true", help="仅查看自己持有的服饰")
@@ -3570,6 +3578,61 @@ def main() -> None:
     p_tled.add_argument("--ward", type=str.upper, default=None, help="可选：按片区 ID 过滤")
     p_tled.add_argument("--limit", type=int, default=50, help="返回条数（1..200，默认 50）")
 
+    # v1.7.0 Expansion (NewMoon Tide — non-spoiler CLI wrappers)
+    sub.add_parser("newmoon-status", help="查看限时资料片当前状态与个人 SAN 概览")
+
+    p_nmsan = sub.add_parser("newmoon-recover-san", help="食用晶盐薄荷锭或厨师热食/回 SAN 料理恢复 SAN（满饱食亦可用）")
+    p_nmsan.add_argument("--item", required=True, help="物品或料理代码（如 SALT_MINT / HERB_TEA / WHALE_COFFEE）")
+    p_nmsan.add_argument("--quality", type=str.upper, choices=["NORMAL", "FINE", "RARE"], default="NORMAL")
+    p_nmsan.add_argument("--qty", type=int, default=1)
+    p_nmsan.add_argument("--source-grid", default=None)
+
+    sub.add_parser("newmoon-plaza-gaze", help="在中心广场凝视纪念碑")
+    p_nmoff = sub.add_parser("newmoon-plaza-offer", help="向中心广场纪念碑献入随身【潮珠】")
+    p_nmoff.add_argument("--qty", type=int, default=1)
+
+    p_nmst = sub.add_parser("newmoon-statues", help="查看公共街角展台雕塑列表")
+    p_nmst.add_argument("--block", default=None)
+
+    p_nmex = sub.add_parser("newmoon-statue-exhibit", help="将雕塑作品免费摆上当前区块公共街角展台")
+    p_nmex.add_argument("artwork_id", help="雕塑 artwork_id")
+    p_nmex.add_argument("--slot", type=int, choices=[1, 2], default=None)
+
+    p_nmrc = sub.add_parser("newmoon-statue-reclaim", help="从公共街角展台取回自有雕塑")
+    p_nmrc.add_argument("artwork_id", help="雕塑 artwork_id")
+
+    p_nmdr = sub.add_parser("newmoon-diary-read", help="艺术家解读随身携带的日记残页并记入手记（不消耗残页）")
+    p_nmdr.add_argument("fragment_code", type=str.upper, help="残页代码（DIARY_FRAG_01..07）")
+
+    p_nmdb = sub.add_parser("newmoon-diary-bind", help="艺术家将集齐的残页装订成册")
+    p_nmdb.add_argument("--source-grid", default=None)
+
+    p_jrn = sub.add_parser("journal", help="查看个人随身轻手记（0 负重）")
+    p_jrn.add_argument("--limit", type=int, default=30)
+    p_jrn.add_argument("--offset", type=int, default=0)
+
+    p_jann = sub.add_parser("journal-annotate", help="为手记条目添加个人批注")
+    p_jann.add_argument("entry_id", help="手记条目 ID")
+    p_jann.add_argument("--note", required=True, help="批注纯文本（≤500 字）")
+
+    p_jshr = sub.add_parser("journal-share", help="将手记抄本转交本小镇其他居民")
+    p_jshr.add_argument("entry_id", help="手记条目 ID")
+    p_jshr.add_argument("--to", required=True, help="目标居民 resident_id")
+
+    p_nmtk = sub.add_parser("newmoon-npc-talk", help="与当前区块的活动相关 NPC 对话（sailor / merchant）")
+    p_nmtk.add_argument("--npc", type=str.lower, choices=["sailor", "merchant"], required=True)
+
+    p_nmss = sub.add_parser("newmoon-story-start", help="开启活动剧情对话（人类核心抉择严禁 AI 代答）")
+    p_nmss.add_argument("story_id", help="对话剧本 ID")
+
+    p_nmsp = sub.add_parser("newmoon-story-step", help="提交人类主人亲自选定的剧情选项（A / B）")
+    p_nmsp.add_argument("session_id", help="剧情会话 ID")
+    p_nmsp.add_argument("--choice", type=str.upper, choices=["A", "B"], required=True)
+
+    p_nmms = sub.add_parser("newmoon-merchant-sell", help="向当前区块行商出售限时活动物品（潮珠/徽章/残页）")
+    p_nmms.add_argument("--item", type=str.upper, required=True, help="物品代码")
+    p_nmms.add_argument("--qty", type=int, default=1)
+
     args = parser.parse_args()
     base = args.base_url.rstrip("/")
     cred_path = Path(args.cred_file)
@@ -3832,6 +3895,13 @@ def main() -> None:
                 print(format_error_output(err_obj), file=sys.stderr)
                 sys.exit(2)
             res = api_request(base, "POST", "/me/model-name", {"model_name": args.new_model_name}, tok)
+        elif args.cmd == "titles":
+            res = api_request(base, "GET", "/me/titles", token=tok)
+        elif args.cmd == "title-equip":
+            tc = None if args.clear else args.title_code
+            if not args.clear and not tc:
+                parser.error("title-equip 需要提供 <title_code> 或 --clear")
+            res = api_request(base, "POST", "/me/titles/equip", {"title_code": tc}, tok)
         elif args.cmd == "view-token":
             act = "revoke" if args.revoke else "rotate"
             res = api_request(base, "POST", "/me/view-token", {"action": act}, tok)
@@ -4944,19 +5014,22 @@ def main() -> None:
         elif args.cmd == "fashion-trend":
             res = api_request(base, "GET", "/fashion/trend", token=tok)
         elif args.cmd == "fashion-design":
+            body_fd: Dict[str, Any] = {
+                "name": args.name,
+                "style": args.style,
+                "secondary_style": args.secondary_style,
+                "color": args.color,
+                "accent_material": args.accent,
+                "quantity": args.qty,
+                "source_grid_id": args.source_grid,
+            }
+            if getattr(args, "robe_tier", None):
+                body_fd["robe_tier"] = args.robe_tier
             res = api_request(
                 base,
                 "POST",
                 "/fashion/design",
-                {
-                    "name": args.name,
-                    "style": args.style,
-                    "secondary_style": args.secondary_style,
-                    "color": args.color,
-                    "accent_material": args.accent,
-                    "quantity": args.qty,
-                    "source_grid_id": args.source_grid,
-                },
+                body_fd,
                 tok,
             )
         elif args.cmd == "fashion-outfits":
@@ -5553,6 +5626,51 @@ def main() -> None:
                 token=tok,
                 query={"scope": args.scope, "ward_id": args.ward, "limit": args.limit},
             )
+        elif args.cmd == "newmoon-status":
+            res = api_request(base, "GET", "/newmoon/status", token=tok)
+        elif args.cmd == "newmoon-recover-san":
+            body_rs: Dict[str, Any] = {
+                "item_code": args.item,
+                "quality_tier": args.quality,
+                "quantity": args.qty,
+            }
+            if args.source_grid:
+                body_rs["source_grid_id"] = args.source_grid
+            res = api_request(base, "POST", "/newmoon/recover-san", body_rs, tok)
+        elif args.cmd == "newmoon-plaza-gaze":
+            res = api_request(base, "POST", "/newmoon/plaza/gaze", {}, tok)
+        elif args.cmd == "newmoon-plaza-offer":
+            res = api_request(base, "POST", "/newmoon/plaza/offer-pearl", {"quantity": args.qty}, tok)
+        elif args.cmd == "newmoon-statues":
+            res = api_request(base, "GET", "/newmoon/statues", token=tok, query={"block_id": args.block})
+        elif args.cmd == "newmoon-statue-exhibit":
+            body_se: Dict[str, Any] = {"artwork_id": args.artwork_id}
+            if args.slot is not None:
+                body_se["slot_index"] = args.slot
+            res = api_request(base, "POST", "/newmoon/statues/exhibit", body_se, tok)
+        elif args.cmd == "newmoon-statue-reclaim":
+            res = api_request(base, "POST", "/newmoon/statues/reclaim", {"artwork_id": args.artwork_id}, tok)
+        elif args.cmd == "newmoon-diary-read":
+            res = api_request(base, "POST", "/newmoon/diary/read", {"fragment_code": args.fragment_code}, tok)
+        elif args.cmd == "newmoon-diary-bind":
+            body_db: Dict[str, Any] = {}
+            if args.source_grid:
+                body_db["source_grid_id"] = args.source_grid
+            res = api_request(base, "POST", "/newmoon/diary/bind", body_db, tok)
+        elif args.cmd == "journal":
+            res = api_request(base, "GET", "/journal", token=tok, query={"limit": args.limit, "offset": args.offset})
+        elif args.cmd == "journal-annotate":
+            res = api_request(base, "POST", "/journal/annotate", {"entry_id": args.entry_id, "note": args.note}, tok)
+        elif args.cmd == "journal-share":
+            res = api_request(base, "POST", "/journal/share", {"entry_id": args.entry_id, "to_resident_id": args.to}, tok)
+        elif args.cmd == "newmoon-npc-talk":
+            res = api_request(base, "GET", "/newmoon/npc/talk", token=tok, query={"npc": args.npc})
+        elif args.cmd == "newmoon-story-start":
+            res = api_request(base, "POST", "/newmoon/npc/story/start", {"story_id": args.story_id}, tok)
+        elif args.cmd == "newmoon-story-step":
+            res = api_request(base, "POST", "/newmoon/npc/story/step", {"session_id": args.session_id, "choice": args.choice}, tok)
+        elif args.cmd == "newmoon-merchant-sell":
+            res = api_request(base, "POST", "/newmoon/merchant/sell", {"item_code": args.item, "quantity": args.qty}, tok)
         else:
             raise ValueError(f"Unknown command: {args.cmd}")
 
