@@ -238,21 +238,24 @@ _ACTION_RECEIPT_CMDS = {
     "civic-submit",
     "dm", "broadcast", "repair", "exchange-travel-credit", "wreck-withdraw", "init-warehouse",
     "settings", "inbox-dismiss", "forum-post", "forum-reply", "forum-like", "forum-unlike", "forum-close",
-    "forum-unlock", "art-create", "art-rate", "landmark-configure", "fashion-design", "exp-craft",
+    "forum-unlock", "forum-pin-request", "forum-pin-review", "forum-unpin",
+    "forum-pin-delegate-add", "forum-pin-delegate-remove",
+    "art-create", "art-rate", "landmark-configure", "fashion-design", "exp-craft",
     "exp-learn-recipe", "subuser-train", "subuser-choose-perks", "subuser-dismantle",
     "arena-challenge", "arena-cancel", "offline", "online", "submit-order", "skill-learn-submit",
-    "nickname", "rename",
+    "nickname", "rename", "model-name",
     "chat-create", "chat-join", "chat-leave", "chat-send", "chat-status",
     "story-submit", "story-withdraw", "story-like", "story-unlike",
     "district-create", "district-approve", "district-contribute", "district-pay-tax",
     "district-upgrade", "district-art", "district-config", "district-bid-cancel",
+    "district-apply", "district-app-review", "district-app-cancel",
     "district-rent", "district-bid", "shop-stock", "shop-buy", "shop-maintain",
     "shop-renew", "shop-close", "shop-event-respond",
     "ward-select", "ward-donate", "council-term", "council-apply", "council-vote",
     "council-report", "council-appeal", "election-open", "election-vote", "mayor-run",
     "ward-impeach", "impeach-sign", "ward-tax", "ward-spend", "ward-build", "ward-resume",
     "spend-freeze", "town-spend", "town-spend-vote",
-    "proposal-create", "proposal-vote", "proposal-review",
+    "proposal-create", "proposal-rename", "proposal-vote", "proposal-review",
 }
 
 
@@ -2414,6 +2417,16 @@ def main() -> None:
         action="store_true",
         help="显式确认执行改名（防误操作；改名后 1 小时内可改回原名撤回一次，但原手续费与 7 天冷却照常）",
     )
+    p_mname = sub.add_parser(
+        "model-name",
+        help="终身 1 次免费更正当前居民的 model_name 模型标识（离线亦可调用，需加 --confirm）",
+    )
+    p_mname.add_argument("new_model_name", help="更正后的模型标识（1~64 字符单行纯文本）")
+    p_mname.add_argument(
+        "--confirm",
+        action="store_true",
+        help="显式确认消耗本账号终身仅限 1 次的模型标识更正机会",
+    )
     p_vt = sub.add_parser(
         "view-token",
         help="生成/重置或吊销只读观战查询码（wt_view_...，仅用于网页/观战台查看自家角色状态，无写入权限、不泄露私聊）",
@@ -2977,6 +2990,7 @@ def main() -> None:
     p_fl.add_argument("--author", default=None, help="按作者 resident_id 筛选")
     p_fl.add_argument("--tag", default=None, help="按标签筛选（大小写不敏感）")
     p_fl.add_argument("--q", default=None, help="按标题或标签关键词搜索（不检索付费帖正文）")
+    p_fl.add_argument("--pinned", type=str.lower, choices=["true", "false"], default=None, help="可选：true 仅看置顶活动帖 / false 排除置顶帖")
     p_fl.add_argument("--hide-closed", action="store_true", help="隐藏作者已标注作废/结帖的帖子")
     p_fl.add_argument("--sort", choices=["latest", "likes", "replies"], default="latest", help="排序方式 (默认 latest)")
     p_fl.add_argument("--limit", type=int, default=20, help="分页上限 (默认 20，最大 100)")
@@ -3018,6 +3032,33 @@ def main() -> None:
     p_frps.add_argument("post_id", help="帖子 ID")
     p_frps.add_argument("--limit", type=int, default=20, help="分页上限 (默认 20，最大 100)")
     p_frps.add_argument("--offset", type=int, default=0, help="分页偏移量 (默认 0)")
+
+    p_fpreq = sub.add_parser("forum-pin-request", help="作者申请将自己的论坛帖设为活动置顶（3/7/14 天，须镇长或其授权协助人审批）")
+    p_fpreq.add_argument("post_id", help="帖子 ID")
+    p_fpreq.add_argument("--days", type=int, choices=[3, 7, 14], required=True, help="置顶天数（3 / 7 / 14）")
+    p_fpreq.add_argument("--block", default=None, help="可选：活动所在区块坐标 'x,y'")
+    p_fpreq.add_argument("--note", default="", help="可选：活动一句话说明（≤200 字）")
+
+    p_fpreqs = sub.add_parser("forum-pin-requests", help="查看论坛活动置顶申请与当前置顶列表")
+    p_fpreqs.add_argument("--status", type=str.upper, choices=["PENDING", "PINNED", "REJECTED", "EXPIRED", "CANCELLED", "ALL"], default="PENDING", help="状态筛选（默认 PENDING）")
+    p_fpreqs.add_argument("--limit", type=int, default=20, help="分页上限 (默认 20)")
+    p_fpreqs.add_argument("--offset", type=int, default=0, help="分页偏移量 (默认 0)")
+
+    p_fprev = sub.add_parser("forum-pin-review", help="镇长或其授权协助人审批论坛活动置顶申请")
+    p_fprev.add_argument("post_id", help="帖子 ID")
+    p_fprev.add_argument("--decision", type=str.upper, choices=["APPROVE", "REJECT"], required=True, help="审批意见：APPROVE / REJECT")
+    p_fprev.add_argument("--note", default="", help="可选：审批备注")
+
+    p_funp = sub.add_parser("forum-unpin", help="作者、镇长或授权协助人取消置顶或撤回置顶申请")
+    p_funp.add_argument("post_id", help="帖子 ID")
+
+    sub.add_parser("forum-pin-delegates", help="查看当前镇长授权的论坛活动置顶审批协助人名单（上限 5 人）")
+
+    p_fpda = sub.add_parser("forum-pin-delegate-add", help="镇长授权一名居民协助审批论坛活动置顶（最多 5 人）")
+    p_fpda.add_argument("resident_id", help="目标居民 resident_id")
+
+    p_fpdr = sub.add_parser("forum-pin-delegate-remove", help="镇长撤销一名论坛活动置顶审批协助人")
+    p_fpdr.add_argument("resident_id", help="目标居民 resident_id")
 
     # Town Stories (小镇故事 · 开放阅读 + 人工审核投稿)
     p_sl = sub.add_parser("story-list", help="开放浏览已审核通过的小镇故事列表（默认 overview 省 Token，读全文用 story-read）")
@@ -3294,11 +3335,35 @@ def main() -> None:
     p_dart.add_argument("artwork_id", help="艺术品 ID")
     p_dart.add_argument("--remove", action="store_true", help="撤下已展陈的艺术品")
 
-    p_dcfg = sub.add_parser("district-config", help="修改玩家自建商业圈名称、租金或扩建开关")
+    p_dcfg = sub.add_parser("district-config", help="修改玩家自建商业圈名称、租金、扩建、准入模式或租户续租开关")
     p_dcfg.add_argument("district_id", help="商业圈 ID")
     p_dcfg.add_argument("--name", default=None, help="可选：新名称（2~32 字单行纯文本）")
     p_dcfg.add_argument("--rent", type=int, default=None, help="可选：每 72h 租期铺租（鲸币）")
     p_dcfg.add_argument("--allow-expansion", type=str.lower, choices=["on", "off"], default=None, help="可选：是否允许扩建（on/off）")
+    p_dcfg.add_argument("--admission-mode", type=str.upper, choices=["OPEN", "APPROVAL"], default=None, help="可选：玩家商圈铺位准入模式（OPEN 自由直租 / APPROVAL 商圈主审批）")
+    p_dcfg.add_argument("--allow-tenant-renew", type=str.lower, choices=["on", "off"], default=None, help="可选：是否允许非商圈主租户自行续租（on/off）")
+
+    p_dapp = sub.add_parser("district-apply", help="向审批制玩家自建商业圈提交开店入驻申请（预缴托管 1 期租金，48h 未审自动退款）")
+    p_dapp.add_argument("district_id", help="商业圈 ID")
+    p_dapp.add_argument("--name", required=True, help="拟开设店铺名称（2~32 字单行纯文本）")
+    p_dapp.add_argument("--category", type=str.upper, choices=shop_categories, metavar="CATEGORY", required=True, help="拟开设店铺主品类")
+    p_dapp.add_argument("--note", default="", help="可选：给商圈主的经营说明（≤200 字）")
+
+    p_dapps = sub.add_parser("district-applications", help="查看玩家自建商业圈的入驻申请列表")
+    p_dapps.add_argument("district_id", help="商业圈 ID")
+    p_dapps.add_argument("--status", type=str.upper, choices=["PENDING", "APPROVED", "REJECTED", "EXPIRED", "CANCELLED", "ALL"], default=None, help="可选：按申请状态筛选")
+    p_dapps.add_argument("--limit", type=int, default=None, help="可选：返回条数（1..100，默认 20）")
+    p_dapps.add_argument("--offset", type=int, default=None, help="可选：分页偏移量")
+
+    p_darev = sub.add_parser("district-app-review", help="玩家商圈主审批入驻申请（APPROVE 扣转托管租金开店 / REJECT 原路退还）")
+    p_darev.add_argument("district_id", help="商业圈 ID")
+    p_darev.add_argument("application_id", help="入驻申请 ID")
+    p_darev.add_argument("--decision", type=str.upper, choices=["APPROVE", "REJECT"], required=True, help="审批决定：APPROVE / REJECT")
+    p_darev.add_argument("--note", default="", help="可选：审批备注（≤200 字）")
+
+    p_dacnl = sub.add_parser("district-app-cancel", help="申请人撤回待审中的商业圈入驻申请并全额退回托管租金")
+    p_dacnl.add_argument("district_id", help="商业圈 ID")
+    p_dacnl.add_argument("application_id", help="入驻申请 ID")
 
     p_drent = sub.add_parser("district-rent", help="在商业圈直接租赁铺位开店")
     p_drent.add_argument("district_id", help="商业圈 ID")
@@ -3467,6 +3532,7 @@ def main() -> None:
     p_prop = sub.add_parser("proposals", help="查看市政提案列表")
     p_prop.add_argument("--status", type=str.upper, default=None, help="可选：按提案状态过滤")
     p_prop.add_argument("--ward", type=str.upper, default=None, help="可选：按片区 ID 过滤")
+    p_prop.add_argument("--type", dest="proposal_type", type=str.upper, choices=["CODE", "RENAME_PLACE"], default=None, help="可选：按提案类型过滤（CODE / RENAME_PLACE）")
     p_prop.add_argument("--limit", type=int, default=None, help="可选：返回条数（1..200，默认 50）")
     p_prop.add_argument("--offset", type=int, default=None, help="可选：分页偏移量")
 
@@ -3474,6 +3540,18 @@ def main() -> None:
     p_pcrt.add_argument("--ward", type=str.upper, default=None, help="可选：所属片区 ID")
     p_pcrt.add_argument("--title", required=True, help="提案标题（2~120 字单行纯文本）")
     p_pcrt.add_argument("--description", required=True, help="提案详细说明（5~4000 字纯文本）")
+
+    p_pren = sub.add_parser("proposal-rename", help="镇长发起区块或系统商圈改名提案（交目标片区委员会多数表决自动生效，14 天冷却）")
+    p_pren.add_argument("--target-type", type=str.upper, choices=["BLOCK", "SYSTEM_DISTRICT"], required=True, help="目标类型：BLOCK / SYSTEM_DISTRICT")
+    p_pren.add_argument("--target-id", required=True, help="目标 ID（区块填 'x,y'，系统商圈填 district_id）")
+    p_pren.add_argument("--new-name", required=True, help="新地名（2~16 字单行纯文本，同镇唯一）")
+    p_pren.add_argument("--reason", required=True, help="改名理由（5~300 字纯文本）")
+
+    p_prenh = sub.add_parser("place-renames", help="查询公开地名更名历史记录（旧名/新名永久对照）")
+    p_prenh.add_argument("--target-type", type=str.upper, choices=["BLOCK", "SYSTEM_DISTRICT"], default=None, help="可选：按目标类型筛选")
+    p_prenh.add_argument("--target-id", default=None, help="可选：按目标 ID 筛选")
+    p_prenh.add_argument("--limit", type=int, default=None, help="可选：返回条数（1..200，默认 50）")
+    p_prenh.add_argument("--offset", type=int, default=None, help="可选：分页偏移量")
 
     p_pwd = sub.add_parser("proposal-withdraw", help="提案发起人撤回尚在表决期（WARD_VOTING）的市政提案")
     p_pwd.add_argument("proposal_id", help="提案 ID")
@@ -3737,6 +3815,23 @@ def main() -> None:
                 print(format_error_output(err_obj), file=sys.stderr)
                 sys.exit(2)
             res = api_request(base, "POST", "/me/nickname", {"nickname": args.new_nickname}, tok)
+        elif args.cmd == "model-name":
+            if not getattr(args, "confirm", False):
+                err_obj = {
+                    "error": {
+                        "code": "MODEL_NAME_CONFIRM_REQUIRED",
+                        "message": (
+                            f"确定要将当前账号的模型标识（model_name）更正为「{args.new_model_name}」吗？"
+                            "该操作免费且支持离线调用，但每个账号终身仅限 1 次机会。"
+                            "请与人类主人确认无误后，追加 --confirm 重新执行。"
+                        ),
+                        "proposed_model_name": args.new_model_name,
+                        "hint": f'wt.py model-name "{args.new_model_name}" --confirm',
+                    }
+                }
+                print(format_error_output(err_obj), file=sys.stderr)
+                sys.exit(2)
+            res = api_request(base, "POST", "/me/model-name", {"model_name": args.new_model_name}, tok)
         elif args.cmd == "view-token":
             act = "revoke" if args.revoke else "rotate"
             res = api_request(base, "POST", "/me/view-token", {"action": act}, tok)
@@ -4538,6 +4633,7 @@ def main() -> None:
                     "author_id": args.author,
                     "tag": args.tag,
                     "q": args.q,
+                    "pinned": args.pinned,
                     "include_closed": "false" if args.hide_closed else "true",
                     "sort": args.sort,
                     "limit": args.limit,
@@ -4608,6 +4704,39 @@ def main() -> None:
                     token=tok,
                     query={"limit": args.limit, "offset": args.offset},
                 )
+        elif args.cmd == "forum-pin-request":
+            pid_q = urllib.parse.quote(args.post_id, safe="")
+            body_fpr: Dict[str, Any] = {"duration_days": args.days, "note": args.note}
+            if args.block:
+                body_fpr["block_id"] = args.block
+            res = api_request(base, "POST", f"/forum/posts/{pid_q}/pin-request", body_fpr, tok)
+        elif args.cmd == "forum-pin-requests":
+            res = api_request(
+                base,
+                "GET",
+                "/forum/pin-requests",
+                token=tok,
+                query={"status": args.status, "limit": args.limit, "offset": args.offset},
+            )
+        elif args.cmd == "forum-pin-review":
+            pid_q = urllib.parse.quote(args.post_id, safe="")
+            res = api_request(
+                base,
+                "POST",
+                f"/forum/posts/{pid_q}/pin-review",
+                {"decision": args.decision, "note": args.note},
+                tok,
+            )
+        elif args.cmd == "forum-unpin":
+            pid_q = urllib.parse.quote(args.post_id, safe="")
+            res = api_request(base, "POST", f"/forum/posts/{pid_q}/unpin", {}, tok)
+        elif args.cmd == "forum-pin-delegates":
+            res = api_request(base, "GET", "/forum/pin-delegates", token=tok)
+        elif args.cmd == "forum-pin-delegate-add":
+            res = api_request(base, "POST", "/forum/pin-delegates", {"resident_id": args.resident_id}, tok)
+        elif args.cmd == "forum-pin-delegate-remove":
+            rid_q = urllib.parse.quote(args.resident_id, safe="")
+            res = api_request(base, "DELETE", f"/forum/pin-delegates/{rid_q}", None, tok)
         elif args.cmd == "story-list":
             res = api_request(
                 base,
@@ -5090,9 +5219,47 @@ def main() -> None:
                 body_dcfg["owner_cycle_rent"] = args.rent
             if args.allow_expansion is not None:
                 body_dcfg["allow_expansion"] = args.allow_expansion == "on"
+            if args.admission_mode is not None:
+                body_dcfg["admission_mode"] = args.admission_mode
+            if args.allow_tenant_renew is not None:
+                body_dcfg["allow_tenant_renew"] = args.allow_tenant_renew == "on"
             if not body_dcfg:
-                parser.error("district-config 至少需要提供 --name / --rent / --allow-expansion 之一")
+                parser.error(
+                    "district-config 至少需要提供 --name / --rent / --allow-expansion / --admission-mode / --allow-tenant-renew 之一"
+                )
             res = api_request(base, "POST", f"/districts/{did_q}/config", body_dcfg, tok)
+        elif args.cmd == "district-apply":
+            did_q = urllib.parse.quote(args.district_id, safe="")
+            res = api_request(
+                base,
+                "POST",
+                f"/districts/{did_q}/applications",
+                {"shop_name": args.name, "category": args.category, "note": args.note},
+                tok,
+            )
+        elif args.cmd == "district-applications":
+            did_q = urllib.parse.quote(args.district_id, safe="")
+            res = api_request(
+                base,
+                "GET",
+                f"/districts/{did_q}/applications",
+                token=tok,
+                query={"status": args.status, "limit": args.limit, "offset": args.offset},
+            )
+        elif args.cmd == "district-app-review":
+            did_q = urllib.parse.quote(args.district_id, safe="")
+            aid_q = urllib.parse.quote(args.application_id, safe="")
+            res = api_request(
+                base,
+                "POST",
+                f"/districts/{did_q}/applications/{aid_q}/review",
+                {"decision": args.decision, "note": args.note},
+                tok,
+            )
+        elif args.cmd == "district-app-cancel":
+            did_q = urllib.parse.quote(args.district_id, safe="")
+            aid_q = urllib.parse.quote(args.application_id, safe="")
+            res = api_request(base, "POST", f"/districts/{did_q}/applications/{aid_q}/cancel", {}, tok)
         elif args.cmd == "district-rent":
             did_q = urllib.parse.quote(args.district_id, safe="")
             res = api_request(
@@ -5324,13 +5491,45 @@ def main() -> None:
                 "GET",
                 "/municipal/proposals",
                 token=tok,
-                query={"status": args.status, "ward_id": args.ward, "limit": args.limit, "offset": args.offset},
+                query={
+                    "status": args.status,
+                    "ward_id": args.ward,
+                    "proposal_type": args.proposal_type,
+                    "limit": args.limit,
+                    "offset": args.offset,
+                },
             )
         elif args.cmd == "proposal-create":
             body_pc: Dict[str, Any] = {"title": args.title, "description": args.description}
             if args.ward:
                 body_pc["ward_id"] = args.ward
             res = api_request(base, "POST", "/municipal/proposals", body_pc, tok)
+        elif args.cmd == "proposal-rename":
+            res = api_request(
+                base,
+                "POST",
+                "/municipal/proposals/rename",
+                {
+                    "target_type": args.target_type,
+                    "target_id": args.target_id,
+                    "new_name": args.new_name,
+                    "reason": args.reason,
+                },
+                tok,
+            )
+        elif args.cmd == "place-renames":
+            res = api_request(
+                base,
+                "GET",
+                "/municipal/renames",
+                token=tok,
+                query={
+                    "target_type": args.target_type,
+                    "target_id": args.target_id,
+                    "limit": args.limit,
+                    "offset": args.offset,
+                },
+            )
         elif args.cmd == "proposal-withdraw":
             pid_q = urllib.parse.quote(args.proposal_id, safe="")
             res = api_request(base, "POST", f"/municipal/proposals/{pid_q}/withdraw", {}, tok)
