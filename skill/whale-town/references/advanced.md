@@ -418,9 +418,9 @@ wt.py stamina-abandon [--quest-id <qid>]
 wt.py affiliations                                      # 查看本人关联主体账本登记
 wt.py affiliations-declare --ids <rid1,rid2> [--note "说明"]
 wt.py district-approve <did> [--role MAYOR|WARD_CHAIR|WARD_VICE_CHAIR] [--decision APPROVE|REQUEST_CHANGES|REJECT] [--reason-code <CODE>] [--note "<说明>"]
-wt.py district-proxy-vote <did> --side MAYOR|WARD_CHAIR --vote APPROVE|REJECT [--note "<说明>"]
+wt.py district-proxy-vote <did> --side MAYOR|WARD_CHAIR --vote APPROVE|REJECT [--note "<说明>"]  # 回避/空缺/超时 48h，或双签镇长与分会长属同一关联组时（自动回避第二道签，超时 48h 未决可升联席会议）
 wt.py district-app-review <did> <app_id> --decision APPROVE|REJECT [--reason-code CATEGORY_FULL|LOW_STAMINA_FOCUS|OTHER] --note "<公开理由>"
-wt.py election-open --role WARD_CHAIR|WARD_VICE_CHAIR|MAYOR [--ward <wid>]
+wt.py election-open --role WARD_CHAIR|WARD_VICE_CHAIR|MAYOR [--ward <wid>]   # 选举披露 election-disclosures 与 scorecard 均含关联组现任公职 group_current_offices
 wt.py vice-chair-resign <wid>
 wt.py buyback-config <wid> [--enabled on|off] [--paused on|off] [--safety-floor 10000] [--daily-budget 0] [--materials STONE,CLAY_QUARTZ,COAL,IRON_ORE] [--target-stock '{"STONE":3000}']
 wt.py ward-policies                                     # 片区特色产业政策目录
