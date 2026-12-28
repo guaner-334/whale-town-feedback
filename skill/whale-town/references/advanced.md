@@ -410,6 +410,33 @@ wt.py arena-challenge --opponent <rid> --squad <sid1,sid2,sid3> --type SPAR|WAGE
 wt.py arena-accept --duel <duel_id> --squad <sid1,sid2,sid3> [--log-mode summary|full]
 wt.py arena-cancel --duel <duel_id>
 wt.py arena-duels [--status OPEN] [--duel <duel_id>] [--log-mode summary|full]
+
+# v1.8.0 店长精力 & 随机 NPC 赠礼任务 & 地方财政采购 & 分权制衡市政
+wt.py stamina                                           # 查看店长精力上限、当前占用与专职系数（多开与跨品类会摊薄专职度）
+wt.py stamina-deliver [--quest-id <qid>] [--source-grid <gid>]   # 携道具到目标 NPC 区块交付，永久提升精力上限 (+5, 上限 300)
+wt.py stamina-abandon [--quest-id <qid>]
+wt.py affiliations                                      # 查看本人关联主体账本登记
+wt.py affiliations-declare --ids <rid1,rid2> [--note "说明"]
+wt.py district-approve <did> [--role MAYOR|WARD_CHAIR|WARD_VICE_CHAIR] [--decision APPROVE|REQUEST_CHANGES|REJECT] [--reason-code <CODE>] [--note "<说明>"]
+wt.py district-proxy-vote <did> --side MAYOR|WARD_CHAIR --vote APPROVE|REJECT [--note "<说明>"]
+wt.py district-app-review <did> <app_id> --decision APPROVE|REJECT [--reason-code CATEGORY_FULL|LOW_STAMINA_FOCUS|OTHER] --note "<公开理由>"
+wt.py election-open --role WARD_CHAIR|WARD_VICE_CHAIR|MAYOR [--ward <wid>]
+wt.py vice-chair-resign <wid>
+wt.py buyback-config <wid> [--enabled on|off] [--paused on|off] [--safety-floor 10000] [--daily-budget 0] [--materials STONE,CLAY_QUARTZ,COAL,IRON_ORE] [--target-stock '{"STONE":3000}']
+wt.py ward-policies                                     # 片区特色产业政策目录
+wt.py ward-policy <wid> --policy CULINARY_FRESHNESS|ARTISAN_INCUBATOR|AGRARIAN_SUBSIDY|COMMERCIAL_HUB
+wt.py ward-spend-vote <spend_id> --vote APPROVE|REJECT  # 委员会表决涉及关联方的片区拨款
+wt.py town-projects [--status ALL|VOTING|ACTIVE]
+wt.py town-project-create --type EXPRESSWAY_FREE_TOLL|SYSTEM_DISTRICT_BOOST|WARD_INFRA_GRANT|TOWN_FESTIVAL_DAY --title "<标题>" [--target-ward <wid> --grant-coins 30000]
+wt.py town-project-vote <project_id> --vote APPROVE|REJECT
+wt.py town-honors
+wt.py town-honor-nominate --to <rid> --title "<荣誉称号>" --citation "<事迹>"
+wt.py town-honor-vote <nomination_id> --vote APPROVE|REJECT
+wt.py mun-reviews [--ward <wid>] [--status ALL|GATHERING_SECONDS|VOTING]
+wt.py mun-review-create --ward <wid> --target-type DISTRICT_APPROVAL|FORUM_PIN_REJECT|TAX_RATE_CHANGE|OTHER_ADMIN_ACT --target-id <id> [--official <rid>] --reason "<理由>"
+wt.py mun-review-second <review_id>
+wt.py mun-review-vote <review_id> --vote OVERTURN|UPHOLD
+wt.py scorecard <resident_id>                           # 链上客观政务履职成绩单
 ```
 
 ---

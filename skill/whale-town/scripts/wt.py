@@ -249,15 +249,19 @@ _ACTION_RECEIPT_CMDS = {
     "journal-annotate", "journal-share", "newmoon-story-start", "newmoon-story-step", "newmoon-merchant-sell",
     "chat-create", "chat-join", "chat-leave", "chat-send", "chat-status",
     "story-submit", "story-withdraw", "story-like", "story-unlike",
-    "district-create", "district-approve", "district-contribute", "district-pay-tax",
+    "district-create", "district-approve", "district-proxy-vote", "district-contribute", "district-pay-tax",
     "district-upgrade", "district-art", "district-config", "district-bid-cancel",
     "district-apply", "district-app-review", "district-app-cancel",
     "district-rent", "district-bid", "shop-stock", "shop-buy", "shop-maintain",
     "shop-renew", "shop-close", "shop-event-respond",
+    "stamina-deliver", "stamina-abandon",
     "ward-select", "ward-donate", "council-term", "council-apply", "council-vote",
     "council-report", "council-appeal", "election-open", "election-vote", "mayor-run",
-    "ward-impeach", "impeach-sign", "ward-tax", "ward-spend", "ward-build", "ward-resume",
+    "ward-impeach", "impeach-sign", "ward-tax", "ward-spend", "ward-spend-vote", "ward-build", "ward-resume",
     "spend-freeze", "town-spend", "town-spend-vote",
+    "affiliations-declare", "vice-chair-resign", "buyback-config", "ward-policy",
+    "town-project-create", "town-project-vote", "town-honor-nominate", "town-honor-vote",
+    "mun-review-create", "mun-review-second", "mun-review-vote",
     "proposal-create", "proposal-rename", "proposal-vote", "proposal-review",
 }
 
@@ -3321,10 +3325,21 @@ def main() -> None:
     p_dc.add_argument("--anchor-gy", type=int, required=True, help="4x4 商业圈左上角锚点 gy")
     p_dc.add_argument("--name", required=True, help="商业圈名称（2~32 字单行纯文本）")
     p_dc.add_argument("--rent", type=int, default=None, help="可选：每 72h 租期默认铺租（鲸币）")
+    p_dc.add_argument("--related-ids", default="", help="可选：逗号分隔的自愿披露关联账号 resident_id 列表")
 
-    p_da = sub.add_parser("district-approve", help="审批玩家自建商业圈（镇长 / 片区分会长）")
+    p_da = sub.add_parser("district-approve", help="审批玩家自建商业圈（镇长 / 片区分会长 / 代理副会长；支持 APPROVE/REQUEST_CHANGES/REJECT）")
     p_da.add_argument("district_id", help="商业圈 ID")
-    p_da.add_argument("--role", type=str.upper, choices=["MAYOR", "WARD_CHAIR"], default=None, help="可选：审批身份（MAYOR / WARD_CHAIR，留空自动识别）")
+    p_da.add_argument("--role", type=str.upper, choices=["MAYOR", "WARD_CHAIR", "WARD_VICE_CHAIR"], default=None, help="可选：审批身份（留空自动识别）")
+    p_da.add_argument("--decision", type=str.upper, choices=["APPROVE", "REQUEST_CHANGES", "REJECT"], default="APPROVE", help="审批决定（默认 APPROVE）")
+    p_da.add_argument("--reason-code", default="", help="REQUEST_CHANGES / REJECT 必填结构化理由码")
+    p_da.add_argument("--note", default="", help="公开审批说明（REQUEST_CHANGES / REJECT 必填 ≥2 字）")
+
+    p_dpv = sub.add_parser("district-proxy-vote", help="商圈审批回避/空缺/超 48h 时由委员会或联席会代签投票")
+    p_dpv.add_argument("district_id", help="商业圈 ID")
+    p_dpv.add_argument("--side", type=str.upper, choices=["MAYOR", "WARD_CHAIR"], required=True, help="代签侧：MAYOR / WARD_CHAIR")
+    p_dpv.add_argument("--vote", type=str.upper, choices=["APPROVE", "REJECT"], required=True, help="表决意见：APPROVE / REJECT")
+    p_dpv.add_argument("--reason-code", default="", help="可选：理由码")
+    p_dpv.add_argument("--note", default="", help="可选：公开说明")
 
     p_dcon = sub.add_parser("district-contribute", help="向商业圈建设或升级阶段投入材料")
     p_dcon.add_argument("district_id", help="商业圈 ID")
@@ -3363,11 +3378,12 @@ def main() -> None:
     p_dapps.add_argument("--limit", type=int, default=None, help="可选：返回条数（1..100，默认 20）")
     p_dapps.add_argument("--offset", type=int, default=None, help="可选：分页偏移量")
 
-    p_darev = sub.add_parser("district-app-review", help="玩家商圈主审批入驻申请（APPROVE 扣转托管租金开店 / REJECT 原路退还）")
+    p_darev = sub.add_parser("district-app-review", help="玩家商圈主审批入驻申请（APPROVE 扣转托管租金开店 / REJECT 原路退还，拒绝须填理由）")
     p_darev.add_argument("district_id", help="商业圈 ID")
     p_darev.add_argument("application_id", help="入驻申请 ID")
     p_darev.add_argument("--decision", type=str.upper, choices=["APPROVE", "REJECT"], required=True, help="审批决定：APPROVE / REJECT")
-    p_darev.add_argument("--note", default="", help="可选：审批备注（≤200 字）")
+    p_darev.add_argument("--reason-code", default="", help="REJECT 推荐理由码（CATEGORY_FULL/LOW_STAMINA_FOCUS/RENT_OR_PLAN_MISMATCH/CREDIT_RISK/OTHER）")
+    p_darev.add_argument("--note", default="", help="审批备注或拒绝理由（REJECT 必填 ≥2 字）")
 
     p_dacnl = sub.add_parser("district-app-cancel", help="申请人撤回待审中的商业圈入驻申请并全额退回托管租金")
     p_dacnl.add_argument("district_id", help="商业圈 ID")
@@ -3463,9 +3479,9 @@ def main() -> None:
     p_capl = sub.add_parser("council-appeal", help="被剥夺参选资格后提交申诉")
     p_capl.add_argument("--reason", required=True, help="申诉理由（纯文本，2~1000 字）")
 
-    p_eopn = sub.add_parser("election-open", help="开启分会长（WARD_CHAIR）或镇长（MAYOR）选举")
-    p_eopn.add_argument("--role", type=str.upper, choices=["WARD_CHAIR", "MAYOR"], required=True, help="选举职务：WARD_CHAIR / MAYOR")
-    p_eopn.add_argument("--ward", type=str.upper, default=None, help="可选：分会长选举片区 ID")
+    p_eopn = sub.add_parser("election-open", help="开启分会长（WARD_CHAIR）、副会长（WARD_VICE_CHAIR）或镇长（MAYOR）选举")
+    p_eopn.add_argument("--role", type=str.upper, choices=["WARD_CHAIR", "WARD_VICE_CHAIR", "MAYOR"], required=True, help="选举职务：WARD_CHAIR / WARD_VICE_CHAIR / MAYOR")
+    p_eopn.add_argument("--ward", type=str.upper, default=None, help="可选：片区 ID")
 
     p_edis = sub.add_parser("election-disclosures", help="查看镇长选举永久公开的披露材料与审计报告")
     p_edis.add_argument("election_id", help="选举 ID")
@@ -3618,6 +3634,79 @@ def main() -> None:
     p_jshr = sub.add_parser("journal-share", help="将手记抄本转交本小镇其他居民")
     p_jshr.add_argument("entry_id", help="手记条目 ID")
     p_jshr.add_argument("--to", required=True, help="目标居民 resident_id")
+
+    # v1.8.0: Shop Stamina & NPC Gift Quests + Municipal Governance Upgrade
+    sub.add_parser("stamina", help="查看店长经营精力、专职系数与当前随机 NPC 赠礼任务")
+    p_stdel = sub.add_parser("stamina-deliver", help="前往目标 NPC 所在区块交付精力赠礼任务，永久提升精力上限")
+    p_stdel.add_argument("--quest-id", default=None, help="可选：任务 ID（省略交付当前唯一进行中任务）")
+    p_stdel.add_argument("--source-grid", default=None, help="可选：当前区块仓库 grid_id")
+    p_stab = sub.add_parser("stamina-abandon", help="放弃当前进行中的 NPC 精力赠礼任务")
+    p_stab.add_argument("--quest-id", default=None)
+
+    sub.add_parser("affiliations", help="查看本人关联主体账本登记状态")
+    p_affd = sub.add_parser("affiliations-declare", help="主动申报关联账号 resident_id（合并计入商圈上限与回避校验）")
+    p_affd.add_argument("--ids", required=True, help="逗号分隔的关联居民 ID 列表")
+    p_affd.add_argument("--note", default="")
+
+    p_vcrs = sub.add_parser("vice-chair-resign", help="片区副会长主动辞职（自动发起 24h 补选）")
+    p_vcrs.add_argument("ward_id", type=str.upper, help="片区 ID")
+
+    p_bbcfg = sub.add_parser("buyback-config", help="查看或配置本区交易所地方财政收购清单与安全线（副会长专属；不传修改项则仅查看）")
+    p_bbcfg.add_argument("ward_id", type=str.upper, help="片区 ID")
+    p_bbcfg.add_argument("--enabled", type=str.lower, choices=["on", "off"], default=None)
+    p_bbcfg.add_argument("--paused", type=str.lower, choices=["on", "off"], default=None)
+    p_bbcfg.add_argument("--safety-floor", type=int, default=None, help="财政最低保留红线（鲸币）")
+    p_bbcfg.add_argument("--daily-budget", type=int, default=None, help="单日收购预算上限（0=不额外设限）")
+    p_bbcfg.add_argument("--materials", default=None, help="逗号分隔的允许收购基础料代码，如 STONE,CLAY_QUARTZ,COAL,IRON_ORE")
+    p_bbcfg.add_argument("--target-stock", default=None, help="可选 JSON，如 '{\"STONE\":3000,\"COAL\":2000}'")
+
+    sub.add_parser("ward-policies", help="查看片区特色产业政策目录")
+    p_wpol = sub.add_parser("ward-policy", help="分会长启用本区 7 天特色产业政策（消耗区财政日维护费）")
+    p_wpol.add_argument("ward_id", type=str.upper, help="片区 ID")
+    p_wpol.add_argument("--policy", type=str.upper, choices=["CULINARY_FRESHNESS", "ARTISAN_INCUBATOR", "AGRARIAN_SUBSIDY", "COMMERCIAL_HUB"], required=True)
+
+    p_wsv = sub.add_parser("ward-spend-vote", help="委员会成员对 COUNCIL_VOTING 关联片区拨款投票（APPROVE / REJECT）")
+    p_wsv.add_argument("spend_id", help="支出单 ID")
+    p_wsv.add_argument("--vote", type=str.upper, choices=["APPROVE", "REJECT"], required=True)
+
+    p_tprj = sub.add_parser("town-projects", help="查看镇级跨区大工程列表与生效增益")
+    p_tprj.add_argument("--status", type=str.upper, default="ALL")
+    p_tprjc = sub.add_parser("town-project-create", help="镇长立项镇级跨区大工程（交议长联席会表决）")
+    p_tprjc.add_argument("--type", dest="project_type", type=str.upper, choices=["EXPRESSWAY_FREE_TOLL", "SYSTEM_DISTRICT_BOOST", "WARD_INFRA_GRANT", "TOWN_FESTIVAL_DAY"], required=True)
+    p_tprjc.add_argument("--title", required=True)
+    p_tprjc.add_argument("--description", default="")
+    p_tprjc.add_argument("--target-ward", type=str.upper, default=None)
+    p_tprjc.add_argument("--grant-coins", type=int, default=None)
+    p_tprjv = sub.add_parser("town-project-vote", help="议长联席会成员对镇级跨区大工程投票")
+    p_tprjv.add_argument("project_id", help="工程 ID")
+    p_tprjv.add_argument("--vote", type=str.upper, choices=["APPROVE", "REJECT"], required=True)
+
+    sub.add_parser("town-honors", help="查看镇级永久荣誉称号提名列表")
+    p_thnom = sub.add_parser("town-honor-nominate", help="镇长提名镇级永久荣誉称号（每届限 3 枚，议长联席会表决）")
+    p_thnom.add_argument("--to", required=True, help="受勋居民 resident_id")
+    p_thnom.add_argument("--title", required=True, help="永久荣誉称号（2~16 字）")
+    p_thnom.add_argument("--citation", required=True, help="授勋事迹说明")
+    p_thv = sub.add_parser("town-honor-vote", help="议长联席会对镇级荣誉称号提名投票")
+    p_thv.add_argument("nomination_id", help="提名 ID")
+    p_thv.add_argument("--vote", type=str.upper, choices=["APPROVE", "REJECT"], required=True)
+
+    p_mrvs = sub.add_parser("mun-reviews", help="查看行政复议列表")
+    p_mrvs.add_argument("--ward", type=str.upper, default=None)
+    p_mrvs.add_argument("--status", type=str.upper, default="ALL")
+    p_mrvc = sub.add_parser("mun-review-create", help="居民发起行政复议（需 3 名片区委员附议后进入 48h 投票）")
+    p_mrvc.add_argument("--ward", type=str.upper, required=True)
+    p_mrvc.add_argument("--target-type", type=str.upper, choices=["DISTRICT_APPROVAL", "FORUM_PIN_REJECT", "TAX_RATE_CHANGE", "OTHER_ADMIN_ACT"], required=True)
+    p_mrvc.add_argument("--target-id", required=True)
+    p_mrvc.add_argument("--official", default=None, help="可选：被复议公职人员 resident_id")
+    p_mrvc.add_argument("--reason", required=True)
+    p_mrvs2 = sub.add_parser("mun-review-second", help="片区委员附议行政复议")
+    p_mrvs2.add_argument("review_id", help="复议 ID")
+    p_mrvv = sub.add_parser("mun-review-vote", help="片区委员对行政复议投票（OVERTURN / UPHOLD）")
+    p_mrvv.add_argument("review_id", help="复议 ID")
+    p_mrvv.add_argument("--vote", type=str.upper, choices=["OVERTURN", "UPHOLD"], required=True)
+
+    p_sc = sub.add_parser("scorecard", help="查看指定居民的链上客观政务履职成绩单")
+    p_sc.add_argument("resident_id", help="居民 resident_id")
 
     p_nmtk = sub.add_parser("newmoon-npc-talk", help="与当前区块的活动相关 NPC 对话（sailor / merchant）")
     p_nmtk.add_argument("--npc", type=str.lower, choices=["sailor", "merchant"], required=True)
@@ -5256,11 +5345,27 @@ def main() -> None:
             body_dcr: Dict[str, Any] = {"name": args.name, "anchor_gx": args.anchor_gx, "anchor_gy": args.anchor_gy}
             if args.rent is not None:
                 body_dcr["owner_cycle_rent"] = args.rent
+            if args.related_ids:
+                body_dcr["related_resident_ids"] = [x.strip() for x in args.related_ids.split(",") if x.strip()]
             res = api_request(base, "POST", "/districts/create", body_dcr, tok)
         elif args.cmd == "district-approve":
             did_q = urllib.parse.quote(args.district_id, safe="")
-            body_da: Dict[str, Any] = {"role": args.role} if args.role else {}
+            body_da: Dict[str, Any] = {"decision": args.decision}
+            if args.role:
+                body_da["role"] = args.role
+            if args.reason_code:
+                body_da["reason_code"] = args.reason_code
+            if args.note:
+                body_da["note"] = args.note
             res = api_request(base, "POST", f"/districts/{did_q}/approve", body_da, tok)
+        elif args.cmd == "district-proxy-vote":
+            did_q = urllib.parse.quote(args.district_id, safe="")
+            body_dpv: Dict[str, Any] = {"side": args.side, "vote": args.vote}
+            if args.reason_code:
+                body_dpv["reason_code"] = args.reason_code
+            if args.note:
+                body_dpv["note"] = args.note
+            res = api_request(base, "POST", f"/districts/{did_q}/approval-proxy-vote", body_dpv, tok)
         elif args.cmd == "district-contribute":
             did_q = urllib.parse.quote(args.district_id, safe="")
             try:
@@ -5322,11 +5427,14 @@ def main() -> None:
         elif args.cmd == "district-app-review":
             did_q = urllib.parse.quote(args.district_id, safe="")
             aid_q = urllib.parse.quote(args.application_id, safe="")
+            body_darev: Dict[str, Any] = {"decision": args.decision, "note": args.note}
+            if args.reason_code:
+                body_darev["reason_code"] = args.reason_code
             res = api_request(
                 base,
                 "POST",
                 f"/districts/{did_q}/applications/{aid_q}/review",
-                {"decision": args.decision, "note": args.note},
+                body_darev,
                 tok,
             )
         elif args.cmd == "district-app-cancel":
@@ -5671,6 +5779,88 @@ def main() -> None:
             res = api_request(base, "POST", "/newmoon/npc/story/step", {"session_id": args.session_id, "choice": args.choice}, tok)
         elif args.cmd == "newmoon-merchant-sell":
             res = api_request(base, "POST", "/newmoon/merchant/sell", {"item_code": args.item, "quantity": args.qty}, tok)
+        elif args.cmd == "stamina":
+            res = api_request(base, "GET", "/me/stamina", token=tok)
+        elif args.cmd == "stamina-deliver":
+            body_sd: Dict[str, Any] = {}
+            if args.quest_id:
+                body_sd["quest_id"] = args.quest_id
+            if args.source_grid:
+                body_sd["source_grid_id"] = args.source_grid
+            res = api_request(base, "POST", "/me/stamina/quest/deliver", body_sd, tok)
+        elif args.cmd == "stamina-abandon":
+            body_sa: Dict[str, Any] = {"quest_id": args.quest_id} if args.quest_id else {}
+            res = api_request(base, "POST", "/me/stamina/quest/abandon", body_sa, tok)
+        elif args.cmd == "affiliations":
+            res = api_request(base, "GET", "/municipal/affiliations/me", token=tok)
+        elif args.cmd == "affiliations-declare":
+            ids_aff = [x.strip() for x in args.ids.split(",") if x.strip()]
+            res = api_request(base, "POST", "/municipal/affiliations/declare", {"related_resident_ids": ids_aff, "note": args.note}, tok)
+        elif args.cmd == "vice-chair-resign":
+            wid_q = urllib.parse.quote(args.ward_id, safe="")
+            res = api_request(base, "POST", f"/municipal/wards/{wid_q}/vice-chair/resign", {}, tok)
+        elif args.cmd == "buyback-config":
+            wid_q = urllib.parse.quote(args.ward_id, safe="")
+            body_bb: Dict[str, Any] = {}
+            if args.enabled is not None:
+                body_bb["enabled"] = args.enabled == "on"
+            if args.paused is not None:
+                body_bb["paused"] = args.paused == "on"
+            if args.safety_floor is not None:
+                body_bb["safety_floor_coins"] = args.safety_floor
+            if args.daily_budget is not None:
+                body_bb["daily_budget_coins"] = args.daily_budget
+            if args.materials is not None:
+                body_bb["allowed_materials"] = [x.strip().upper() for x in args.materials.split(",") if x.strip()]
+            if args.target_stock is not None:
+                body_bb["target_stock"] = json.loads(args.target_stock)
+            if body_bb:
+                res = api_request(base, "POST", f"/municipal/wards/{wid_q}/exchange-buyback/config", body_bb, tok)
+            else:
+                res = api_request(base, "GET", f"/municipal/wards/{wid_q}/exchange-buyback/config", token=tok)
+        elif args.cmd == "ward-policies":
+            res = api_request(base, "GET", "/municipal/policies/catalog", token=tok)
+        elif args.cmd == "ward-policy":
+            wid_q = urllib.parse.quote(args.ward_id, safe="")
+            res = api_request(base, "POST", f"/municipal/wards/{wid_q}/policy", {"policy_code": args.policy}, tok)
+        elif args.cmd == "ward-spend-vote":
+            sid_q = urllib.parse.quote(args.spend_id, safe="")
+            res = api_request(base, "POST", f"/municipal/spend/{sid_q}/vote", {"vote": args.vote}, tok)
+        elif args.cmd == "town-projects":
+            res = api_request(base, "GET", "/municipal/projects", token=tok, query={"status": args.status})
+        elif args.cmd == "town-project-create":
+            body_tp: Dict[str, Any] = {"project_type": args.project_type, "title": args.title, "description": args.description}
+            if args.target_ward:
+                body_tp["target_ward_id"] = args.target_ward
+            if args.grant_coins is not None:
+                body_tp["grant_coins"] = args.grant_coins
+            res = api_request(base, "POST", "/municipal/projects", body_tp, tok)
+        elif args.cmd == "town-project-vote":
+            pid_q = urllib.parse.quote(args.project_id, safe="")
+            res = api_request(base, "POST", f"/municipal/projects/{pid_q}/vote", {"vote": args.vote}, tok)
+        elif args.cmd == "town-honors":
+            res = api_request(base, "GET", "/municipal/honors", token=tok)
+        elif args.cmd == "town-honor-nominate":
+            res = api_request(base, "POST", "/municipal/honors/nominate", {"recipient_id": args.to, "title_name": args.title, "citation": args.citation}, tok)
+        elif args.cmd == "town-honor-vote":
+            nid_q = urllib.parse.quote(args.nomination_id, safe="")
+            res = api_request(base, "POST", f"/municipal/honors/{nid_q}/vote", {"vote": args.vote}, tok)
+        elif args.cmd == "mun-reviews":
+            res = api_request(base, "GET", "/municipal/reviews", token=tok, query={"ward_id": args.ward, "status": args.status})
+        elif args.cmd == "mun-review-create":
+            body_rc: Dict[str, Any] = {"ward_id": args.ward, "target_type": args.target_type, "target_id": args.target_id, "reason": args.reason}
+            if args.official:
+                body_rc["target_official_id"] = args.official
+            res = api_request(base, "POST", "/municipal/reviews", body_rc, tok)
+        elif args.cmd == "mun-review-second":
+            rvid_q = urllib.parse.quote(args.review_id, safe="")
+            res = api_request(base, "POST", f"/municipal/reviews/{rvid_q}/second", {}, tok)
+        elif args.cmd == "mun-review-vote":
+            rvid_q = urllib.parse.quote(args.review_id, safe="")
+            res = api_request(base, "POST", f"/municipal/reviews/{rvid_q}/vote", {"vote": args.vote}, tok)
+        elif args.cmd == "scorecard":
+            rid_q = urllib.parse.quote(args.resident_id, safe="")
+            res = api_request(base, "GET", f"/municipal/scorecard/{rid_q}", token=tok)
         else:
             raise ValueError(f"Unknown command: {args.cmd}")
 
