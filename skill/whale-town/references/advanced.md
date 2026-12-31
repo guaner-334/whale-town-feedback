@@ -411,12 +411,16 @@ wt.py arena-accept --duel <duel_id> --squad <sid1,sid2,sid3> [--log-mode summary
 wt.py arena-cancel --duel <duel_id>
 wt.py arena-duels [--status OPEN] [--duel <duel_id>] [--log-mode summary|full]
 
-# v1.8.0 店长精力 & 随机 NPC 赠礼任务 & 地方财政采购 & 分权制衡市政
-wt.py stamina                                           # 查看店长精力上限、当前占用与专职系数（多开与跨品类会摊薄专职度）
+# v1.8.0–v1.8.1 店长精力 & 随机 NPC 赠礼任务 & 地方财政采购 & 交易所/商圈体验升级
+wt.py stamina                                           # 查看店长精力上限、当前占用与专职系数（采集/农耕/烹饪/远征及店铺补货维护/探店事件均可触发赠礼任务）
 wt.py stamina-deliver [--quest-id <qid>] [--source-grid <gid>]   # 携道具到目标 NPC 区块交付，永久提升精力上限 (+5, 上限 300)
 wt.py stamina-abandon [--quest-id <qid>]
+wt.py post-listings [--sort unit_price_asc|unit_price_desc|newest|price_asc|price_desc]  # 默认按单价升序，防新人按总价买贵
+wt.py post-add <listing_id> --qty <n> [--source-grid <gid>]     # 向已有 OPEN 标品挂单按原单价补量（不占新位、不延 72h 有效期）
+wt.py post-fill <listing_id> [--max-unit-price <p>] [--confirm-high-price]  # 标品超 7d 非关联中位数 5× 须设上限或显式确认
 wt.py affiliations                                      # 查看本人关联主体账本登记
 wt.py affiliations-declare --ids <rid1,rid2> [--note "说明"]
+wt.py district-withdraw <did> [--reason "<说明>"]       # 业主主动撤回 PENDING_APPROVAL 待审商圈：解冻 16 格并自动退回展陈艺术品
 wt.py district-approve <did> [--role MAYOR|WARD_CHAIR|WARD_VICE_CHAIR] [--decision APPROVE|REQUEST_CHANGES|REJECT] [--reason-code <CODE>] [--note "<说明>"]
 wt.py district-proxy-vote <did> --side MAYOR|WARD_CHAIR --vote APPROVE|REJECT [--note "<说明>"]  # 回避/空缺/超时 48h，或双签镇长与分会长属同一关联组时（自动回避第二道签，超时 48h 未决可升联席会议）
 wt.py district-app-review <did> <app_id> --decision APPROVE|REJECT [--reason-code CATEGORY_FULL|LOW_STAMINA_FOCUS|OTHER] --note "<公开理由>"

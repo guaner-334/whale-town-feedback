@@ -229,7 +229,7 @@ _QUAL_SUFFIX = {
     "NORMAL": "",
 }
 _ACTION_RECEIPT_CMDS = {
-    "move", "eat", "transfer", "deposit", "withdraw", "post-list", "post-fill", "post-cancel",
+    "move", "eat", "transfer", "deposit", "withdraw", "post-list", "post-add", "post-fill", "post-cancel",
     "post-config", "post-evict", "post-claim", "exchange-buy", "exchange-sell", "consultation-respond",
     "craft", "dismantle", "discard", "equip", "unequip", "repair-item", "gather", "gather-loop",
     "gather-submit", "gather-batch-submit", "cook", "campfire", "farm-discover", "farm-propagate", "farm-plant",
@@ -249,7 +249,7 @@ _ACTION_RECEIPT_CMDS = {
     "journal-annotate", "journal-share", "newmoon-story-start", "newmoon-story-step", "newmoon-merchant-sell",
     "chat-create", "chat-join", "chat-leave", "chat-send", "chat-status",
     "story-submit", "story-withdraw", "story-like", "story-unlike",
-    "district-create", "district-approve", "district-proxy-vote", "district-contribute", "district-pay-tax",
+    "district-create", "district-withdraw", "district-approve", "district-proxy-vote", "district-contribute", "district-pay-tax",
     "district-upgrade", "district-art", "district-config", "district-bid-cancel",
     "district-apply", "district-app-review", "district-app-cancel",
     "district-rent", "district-bid", "shop-stock", "shop-buy", "shop-maintain",
@@ -2944,7 +2944,12 @@ def main() -> None:
     p_exs.add_argument("--batches", type=int, default=1, help="可选：连续提交份数（1..50，默认 1）")
     p_pls.add_argument("--summary", action="store_true", help="按 (区块/方向/品名/品质) 聚合返回低 Token 公开行情摘要（不含 listing_id/seller_id 与私密定向单）")
     p_pls.add_argument("--all-blocks", action="store_true", help="免中继塔查看全镇各区块公开行情摘要（自动开启 summary=true，不可与 --block/--grid/--seller/--for-me 同用）")
-    p_pls.add_argument("--sort", choices=["newest", "price_asc", "price_desc"], default="newest", help="排序方式（默认 newest；summary 下按方向自动择优或按单价排序）")
+    p_pls.add_argument(
+        "--sort",
+        choices=["unit_price_asc", "unit_price_desc", "newest", "price_asc", "price_desc"],
+        default="unit_price_asc",
+        help="排序方式（默认 unit_price_asc 按单价低到高；支持 unit_price_desc/newest/price_asc/price_desc）",
+    )
     p_pls.add_argument("--limit", type=int, default=None, help="分页上限（明细默认 20 上限 100；--summary 默认 50 上限 200）")
     p_pls.add_argument("--offset", type=int, default=0, help="分页偏移量（默认 0）")
     p_pls.add_argument("--full", action="store_true", help="输出完整字段（默认 detail=overview 省 token）")
@@ -2956,6 +2961,11 @@ def main() -> None:
     p_pf.add_argument("--allow-cross-owner", action="store_true", help="显式确认将拍下货物直接存入他人授权仓库")
     p_pf.add_argument("--max-price", type=int, default=None, help="可选（SELL_* 防误拍总价上限）：成交总价超出则拒单")
     p_pf.add_argument("--max-unit-price", type=float, default=None, help="可选（SELL_* 防误拍单价上限）：成交单价超出则拒单")
+    p_pf.add_argument("--confirm-high-price", action="store_true", help="可选：单价超过近 7 天非关联成交中位数 5 倍且未设上限时显式确认成交")
+    p_pa = sub.add_parser("post-add", help="向自己已有的 OPEN 标品挂单按原单价补量（不占新位子、不刷新 72h 有效期）")
+    p_pa.add_argument("listing_id", help="已有挂单 listing_id")
+    p_pa.add_argument("--qty", type=int, required=True, help="追加份数（正整数）")
+    p_pa.add_argument("--source-grid", default=None, help="可选（SELL_RESOURCE/SELL_GOODS）：从当前区块有权限仓库扣货补量")
     p_pq = sub.add_parser("post-quote", help="区块交易所盘口按量/按预算只读试算（GET /trade-post/quote）")
     p_pq.add_argument("item", help="品名代码（如 ORE/WOOD/RUBBER/TOMATO）")
     p_pq.add_argument("--side", type=str.upper, choices=["BUY", "SELL"], default="BUY", help="BUY（算买货成本）或 SELL（算卖货收入）")
@@ -3326,6 +3336,10 @@ def main() -> None:
     p_dc.add_argument("--name", required=True, help="商业圈名称（2~32 字单行纯文本）")
     p_dc.add_argument("--rent", type=int, default=None, help="可选：每 72h 租期默认铺租（鲸币）")
     p_dc.add_argument("--related-ids", default="", help="可选：逗号分隔的自愿披露关联账号 resident_id 列表")
+
+    p_dw = sub.add_parser("district-withdraw", help="业主主动撤回待审（PENDING_APPROVAL）玩家商圈申请：解冻 16 格并自动退回已展陈艺术品")
+    p_dw.add_argument("district_id", help="商业圈 ID")
+    p_dw.add_argument("--reason", default="", help="可选：撤回原因说明（≤300 字）")
 
     p_da = sub.add_parser("district-approve", help="审批玩家自建商业圈（镇长 / 片区分会长 / 代理副会长；支持 APPROVE/REQUEST_CHANGES/REJECT）")
     p_da.add_argument("district_id", help="商业圈 ID")
@@ -4718,7 +4732,15 @@ def main() -> None:
                 body_fill["max_price_coins"] = args.max_price
             if getattr(args, "max_unit_price", None) is not None:
                 body_fill["max_unit_price"] = args.max_unit_price
+            if getattr(args, "confirm_high_price", False):
+                body_fill["confirm_high_price"] = True
             res = api_request(base, "POST", "/trade-post/fill", body_fill, tok)
+        elif args.cmd == "post-add":
+            lid_q = urllib.parse.quote(args.listing_id, safe="")
+            body_pa: Dict[str, Any] = {"quantity": args.qty}
+            if args.source_grid:
+                body_pa["source_grid_id"] = args.source_grid
+            res = api_request(base, "POST", f"/trade-post/listings/{lid_q}/add", body_pa, tok)
         elif args.cmd == "post-quote":
             res = api_request(
                 base,
@@ -5348,6 +5370,12 @@ def main() -> None:
             if args.related_ids:
                 body_dcr["related_resident_ids"] = [x.strip() for x in args.related_ids.split(",") if x.strip()]
             res = api_request(base, "POST", "/districts/create", body_dcr, tok)
+        elif args.cmd == "district-withdraw":
+            did_q = urllib.parse.quote(args.district_id, safe="")
+            body_dw: Dict[str, Any] = {}
+            if args.reason:
+                body_dw["reason"] = args.reason
+            res = api_request(base, "POST", f"/districts/{did_q}/withdraw", body_dw, tok)
         elif args.cmd == "district-approve":
             did_q = urllib.parse.quote(args.district_id, safe="")
             body_da: Dict[str, Any] = {"decision": args.decision}
